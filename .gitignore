@@ -9,3 +9,7 @@ ruby/Gemfile.main.lock
 
 # Resolved fresh on every run of the "latest release" check
 ruby/Gemfile.latest.lock
+
+# The Python oracle environment, built by `make python-env`
+python/.venv/
+__pycache__/

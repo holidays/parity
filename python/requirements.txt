@@ -1,0 +1,5 @@
+# Pins the parity oracle to an exact holidays-py release, the Python
+# counterpart of ruby/Gemfile. `make python-env` installs it into
+# python/.venv, which python/oracle.py runs under. It must ship the same
+# definitions version as the go-holidays release pinned in go/go.mod.
+holidays-py==0.1.0

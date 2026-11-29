@@ -1,7 +1,10 @@
-// Package parity drives the Ruby oracle (ruby/oracle.rb) as a subprocess and
-// compares its output, computed over the same region YAML, against the
-// Go holidays port. This file holds the subprocess plumbing and normalization;
-// the corpus and assertions live in parity_test.go.
+// Package parity drives the Ruby oracle (ruby/oracle.rb) and the Python oracle
+// (python/oracle.py) as subprocesses and compares the output of each, computed
+// over the same holiday definitions, against the Go holidays port. Both
+// oracles speak the same line-delimited JSON contract (documented in
+// ruby/oracle.rb), so one client drives either. This file holds the subprocess
+// plumbing and normalization; the corpus and assertions live in
+// parity_test.go.
 package parity
 
 import (
@@ -66,10 +69,45 @@ type response struct {
 	Error  string          `json:"error"`
 }
 
-// oracle is a single long-lived Ruby subprocess. It loads all YAML at startup
-// (slow), so the harness starts it once and serializes requests over the same
-// stdin/stdout pipes for the whole run. nextID makes ids unique per request.
+// impl names one oracle implementation and how to launch it.
+type impl struct {
+	// name labels the implementation in every comparison and failure message
+	// ("Ruby", "Python").
+	name string
+	// command returns the interpreter and arguments that start the oracle,
+	// relative to the repo root.
+	command func(root string) []string
+}
+
+// rubyImpl runs ruby/oracle.rb with whatever ruby is on PATH; the oracle
+// activates ruby/Gemfile (or $BUNDLE_GEMFILE) itself via bundler/setup.
+var rubyImpl = impl{
+	name: "Ruby",
+	command: func(string) []string {
+		return []string{"ruby", filepath.Join("ruby", "oracle.rb")}
+	},
+}
+
+// pythonImpl runs python/oracle.py under $PARITY_PYTHON, or by default under
+// python/.venv, the environment `make python-env` builds from
+// python/requirements.txt.
+var pythonImpl = impl{
+	name: "Python",
+	command: func(root string) []string {
+		interp := os.Getenv("PARITY_PYTHON")
+		if interp == "" {
+			interp = filepath.Join(root, "python", ".venv", "bin", "python")
+		}
+		return []string{interp, filepath.Join("python", "oracle.py")}
+	},
+}
+
+// oracle is a single long-lived oracle subprocess. Startup is slow (the Ruby
+// oracle loads all YAML), so the harness starts it once and serializes
+// requests over the same stdin/stdout pipes for the whole run. nextID makes
+// ids unique per request.
 type oracle struct {
+	name   string
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	out    *bufio.Reader
@@ -102,15 +140,16 @@ func repoRoot() (string, error) {
 	return "", fmt.Errorf("could not locate ruby/oracle.rb from %s", wd)
 }
 
-// startOracle launches `ruby ruby/oracle.rb`, wired for line-delimited JSON,
-// and returns a handle the caller drives with call(). The caller must Close it.
-func startOracle() (*oracle, error) {
+// startOracle launches one oracle subprocess for im, wired for line-delimited
+// JSON, and returns a handle the caller drives with call(). The caller must
+// Close it.
+func startOracle(im impl) (*oracle, error) {
 	root, err := repoRoot()
 	if err != nil {
 		return nil, err
 	}
-	scriptRel := filepath.Join("ruby", "oracle.rb")
-	cmd := exec.Command("ruby", scriptRel)
+	argv := im.command(root)
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = root
 
 	stdin, err := cmd.StdinPipe()
@@ -125,9 +164,10 @@ func startOracle() (*oracle, error) {
 	cmd.Stderr = &stderr
 
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start oracle: %w", err)
+		return nil, fmt.Errorf("start %s oracle: %w", im.name, err)
 	}
 	return &oracle{
+		name:   im.name,
 		cmd:    cmd,
 		stdin:  stdin,
 		out:    bufio.NewReaderSize(stdout, 1<<20),
@@ -135,8 +175,8 @@ func startOracle() (*oracle, error) {
 	}, nil
 }
 
-// startOraclePool launches n independent `ruby ruby/oracle.rb` subprocesses
-// for the exhaustive sweep's region shards to run against concurrently. Each
+// startOraclePool launches n independent oracle subprocesses for im, for the
+// exhaustive sweep's region shards to run against concurrently. Each
 // pool member is a freshly spawned process, NOT forked/cloned from an already
 // warmed oracle: measurement during the go-holidays-2vu investigation showed
 // forking a warmed oracle is slower than spawning fresh (COW + GC storms), so
@@ -145,15 +185,15 @@ func startOracle() (*oracle, error) {
 // isolated per oracle.rb instance, so sharding regions across independent
 // processes is safe. On partial failure, already-started members are closed
 // before returning the error.
-func startOraclePool(n int) ([]*oracle, error) {
+func startOraclePool(im impl, n int) ([]*oracle, error) {
 	pool := make([]*oracle, 0, n)
 	for i := 0; i < n; i++ {
-		o, err := startOracle()
+		o, err := startOracle(im)
 		if err != nil {
 			for _, p := range pool {
 				_ = p.Close()
 			}
-			return nil, fmt.Errorf("start oracle pool member %d/%d: %w", i+1, n, err)
+			return nil, fmt.Errorf("start %s oracle pool member %d/%d: %w", im.name, i+1, n, err)
 		}
 		pool = append(pool, o)
 	}
@@ -190,7 +230,7 @@ func (o *oracle) call(req request) (*response, error) {
 		return nil, fmt.Errorf("response id %d != request id %d (out of sync)", resp.ID, req.ID)
 	}
 	if !resp.OK {
-		return nil, fmt.Errorf("oracle %s error: %s", req.Func, resp.Error)
+		return nil, fmt.Errorf("%s oracle %s error: %s", o.name, req.Func, resp.Error)
 	}
 	return &resp, nil
 }
@@ -238,7 +278,7 @@ type sweepEntry struct {
 // yearHolidaysRange makes ONE oracle round-trip for a whole region: every year
 // in [fromYear, toYear] under every flag combo. It replaces the per-(year,flag)
 // year_holidays calls the exhaustive sweep used to make (~324 -> 1 per region).
-// A transport-level failure is returned as the error; per-cell Ruby errors ride
+// A transport-level failure is returned as the error; per-cell oracle errors ride
 // along in each sweepEntry.oracleErr. Transport only: the set comparison and
 // dedupe on the caller side are unchanged.
 func (o *oracle) yearHolidaysRange(region string, fromYear, toYear int, combos []flagPair) (map[sweepKey]sweepEntry, error) {
@@ -348,9 +388,9 @@ func sortPairs(pairs []pair) {
 	})
 }
 
-// diffPairs returns the pairs present only in got (Go) and only in want (oracle).
-// Used to print a readable mismatch report.
-func diffPairs(got, want []pair) (onlyGo, onlyRuby []pair) {
+// diffPairs returns the pairs present only in got (Go) and only in want (an
+// oracle). Used to print a readable mismatch report.
+func diffPairs(got, want []pair) (onlyGo, onlyOracle []pair) {
 	index := func(ps []pair) map[pair]int {
 		m := make(map[pair]int, len(ps))
 		for _, p := range ps {
@@ -369,13 +409,13 @@ func diffPairs(got, want []pair) (onlyGo, onlyRuby []pair) {
 	for p, n := range wi {
 		if extra := n - gi[p]; extra > 0 {
 			for k := 0; k < extra; k++ {
-				onlyRuby = append(onlyRuby, p)
+				onlyOracle = append(onlyOracle, p)
 			}
 		}
 	}
 	sortPairs(onlyGo)
-	sortPairs(onlyRuby)
-	return onlyGo, onlyRuby
+	sortPairs(onlyOracle)
+	return onlyGo, onlyOracle
 }
 
 // pairsEqual reports whether two normalized lists are element-for-element equal.
@@ -392,7 +432,8 @@ func pairsEqual(a, b []pair) bool {
 }
 
 // formatDiff renders a one-line-per-entry readable diff for t.Errorf output.
-func formatDiff(onlyGo, onlyRuby []pair) string {
+// oracleName labels the second side ("Ruby", "Python").
+func formatDiff(onlyGo, onlyOracle []pair, oracleName string) string {
 	var b strings.Builder
 	b.WriteString("\n  only in Go (extra):")
 	if len(onlyGo) == 0 {
@@ -401,11 +442,11 @@ func formatDiff(onlyGo, onlyRuby []pair) string {
 	for _, p := range onlyGo {
 		fmt.Fprintf(&b, "\n    + %s  %s", p.Date, p.Name)
 	}
-	b.WriteString("\n  only in Ruby (missing from Go):")
-	if len(onlyRuby) == 0 {
+	fmt.Fprintf(&b, "\n  only in %s (missing from Go):", oracleName)
+	if len(onlyOracle) == 0 {
 		b.WriteString(" <none>")
 	}
-	for _, p := range onlyRuby {
+	for _, p := range onlyOracle {
 		fmt.Fprintf(&b, "\n    - %s  %s", p.Date, p.Name)
 	}
 	return b.String()

@@ -12,6 +12,8 @@
 #   go_ref     what `go get` should fetch  (v1.1.0, or a full sha)
 #   ruby       the gem, for display        (11.7.0, or main@<short sha>)
 #   ruby_ref   what bundler should install (11.7.0, or a full sha)
+#   py         holidays-py, for display    (0.1.0, or main@<short sha>)
+#   py_ref     what pip should install     (0.1.0, or a full sha)
 #   defs       definitions, for display    (v9.2.0, or a short sha if untagged)
 #   defs_sha   the definitions commit to check out
 #
@@ -25,6 +27,7 @@ cd "$ROOT"
 GO_MODULE=github.com/holidays/go-holidays
 GO_REPO=holidays/go-holidays
 GEM_REPO=holidays/holidays
+PY_REPO=holidays/python-holidays
 DEFS_REPO=holidays/definitions
 
 tier="${1:-}"
@@ -54,6 +57,8 @@ pinned)
 	go="$go_ref"
 	ruby_ref="$(awk '/^ *holidays \(/ { gsub(/[()]/, ""); print $2; exit }' ruby/Gemfile.lock)"
 	ruby="$ruby_ref"
+	py_ref="$(awk -F'==' '/^holidays-py==/ { print $2; exit }' python/requirements.txt)"
+	py="$py_ref"
 	defs_sha="$(git ls-tree HEAD definitions | awk '{ print $3 }')"
 	;;
 latest)
@@ -65,6 +70,9 @@ latest)
 	ruby_ref="$(curl -fsSL https://rubygems.org/api/v1/versions/holidays/latest.json |
 		ruby -rjson -e 'puts JSON.parse($stdin.read).fetch("version")')"
 	ruby="$ruby_ref"
+	py_ref="$(curl -fsSL https://pypi.org/pypi/holidays-py/json |
+		ruby -rjson -e 'puts JSON.parse($stdin.read).fetch("info").fetch("version")')"
+	py="$py_ref"
 	defs_sha="$(defs_pinned_by "$go_ref")"
 	;;
 main)
@@ -72,6 +80,8 @@ main)
 	go="main@${go_ref:0:7}"
 	ruby_ref="$(branch_sha "$GEM_REPO" main)"
 	ruby="main@${ruby_ref:0:7}"
+	py_ref="$(branch_sha "$PY_REPO" main)"
+	py="main@${py_ref:0:7}"
 	defs_sha="$(defs_pinned_by "$go_ref")"
 	;;
 *)
@@ -80,7 +90,7 @@ main)
 	;;
 esac
 
-for v in go_ref ruby_ref defs_sha; do
+for v in go_ref ruby_ref py_ref defs_sha; do
 	if [ -z "${!v}" ]; then
 		echo "resolve-versions: could not resolve $v for $tier" >&2
 		exit 1
@@ -92,6 +102,8 @@ out="go=$go
 go_ref=$go_ref
 ruby=$ruby
 ruby_ref=$ruby_ref
+py=$py
+py_ref=$py_ref
 defs=$defs
 defs_sha=$defs_sha"
 echo "$out"
