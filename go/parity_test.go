@@ -70,7 +70,7 @@ func opts(regions []string, f flagCombo) holidays.Options {
 	return holidays.Options{Regions: regions, Informal: f.informal, Observed: f.observed}
 }
 
-// sweepPoolSize is the number of independent Ruby oracle subprocesses the
+// sweepPoolSize is the number of independent subprocesses per oracle that the
 // exhaustive sweep shards regions across. Fixed at 4 rather than derived from
 // runtime.NumCPU(): CI's public ubuntu-latest runner has 4 vCPUs, so going
 // higher would oversubscribe there without buying anything (go-holidays-2vu
@@ -78,34 +78,43 @@ func opts(regions []string, f flagCombo) holidays.Options {
 // runner cannot exceed).
 const sweepPoolSize = 4
 
-// shared oracle for the whole package run; started once in TestMain. The
-// curated-corpus specs (registerOnSpec..registerVendoredIsolationSpec) and the
-// sweep's region-support probe all use this single oracle, unchanged.
-var ora *oracle
+// implementations are the oracles Go is compared against. Every curated spec
+// and both sweeps compare Go with each of them in turn, so Go = Ruby and
+// Go = Python together prove all three agree.
+var implementations = []impl{rubyImpl, pythonImpl}
 
-// sweepPool holds sweepPoolSize independent oracles the exhaustive sweep
-// shards regions across (see registerSweepSpecs / sweepRegionsConcurrently).
-// ora is always sweepPool[0], so it is started once and not double-closed.
-var sweepPool []*oracle
+// oracles holds one shared oracle per implementation, in implementations
+// order, for the whole package run; started once in TestMain. The
+// curated-corpus specs and the sweep's region-support probe use these.
+var oracles []*oracle
+
+// rubyOracle is the Ruby member of oracles, for the one spec that guards gem
+// behavior specifically (registerVendoredIsolationSpec).
+var rubyOracle *oracle
+
+// sweepPools holds, per implementation (same order as oracles), the
+// sweepPoolSize independent oracles the exhaustive sweep shards regions
+// across (see registerSweepSpecs / sweepRegionsConcurrently). oracles[i] is
+// always sweepPools[i][0], so it is started once and not double-closed.
+var sweepPools [][]*oracle
 
 func TestMain(m *testing.M) {
-	o, err := startOracle()
-	if err != nil {
-		panicf("start oracle: %v", err)
+	for _, im := range implementations {
+		pool, err := startOraclePool(im, sweepPoolSize)
+		if err != nil {
+			panicf("start oracle pool: %v", err)
+		}
+		oracles = append(oracles, pool[0])
+		sweepPools = append(sweepPools, pool)
 	}
-	ora = o
-
-	extra, err := startOraclePool(sweepPoolSize - 1)
-	if err != nil {
-		panicf("start oracle pool: %v", err)
-	}
-	sweepPool = append([]*oracle{ora}, extra...)
+	rubyOracle = oracles[0]
 
 	code := m.Run()
-	for _, p := range extra {
-		_ = p.Close()
+	for _, pool := range sweepPools {
+		for _, o := range pool {
+			_ = o.Close()
+		}
 	}
-	_ = ora.Close()
 	os.Exit(code)
 }
 
@@ -178,28 +187,30 @@ func registerOnSpec() {
 				// expected-empty (ordinary weekday, no holiday)
 				{"us", "2024-03-12"}, {"de", "2024-08-13"}, {"jp", "2024-06-18"},
 			}
-			for _, f := range corpusFlags {
-				for _, c := range cases {
-					date := mustDate(c.date)
-					o := opts([]string{c.region}, f)
-					got, err := holidays.On(date, o)
-					if err != nil {
-						t.Errorf("On(%s, %s, %s) Go error: %v", c.date, c.region, f.name, err)
-						continue
+			for _, ora := range oracles {
+				for _, f := range corpusFlags {
+					for _, c := range cases {
+						date := mustDate(c.date)
+						o := opts([]string{c.region}, f)
+						got, err := holidays.On(date, o)
+						if err != nil {
+							t.Errorf("On(%s, %s, %s) Go error: %v", c.date, c.region, f.name, err)
+							continue
+						}
+						want, err := ora.holidayList(request{
+							Func: "on", Date: c.date, Regions: []string{c.region},
+							Informal: f.informal, Observed: f.observed,
+						})
+						if isOracleUnsupported(err) {
+							t.Logf("SKIP on(%s, %s, %s): %s oracle cannot serve this region: %v", c.date, c.region, f.name, ora.name, err)
+							continue
+						}
+						if err != nil {
+							t.Errorf("On(%s, %s, %s) oracle error: %v", c.date, c.region, f.name, err)
+							continue
+						}
+						assertPairs(t, ora, "on", flexArgs("date", c.date, c.region, f), normalizeGo(got), want)
 					}
-					want, err := ora.holidayList(request{
-						Func: "on", Date: c.date, Regions: []string{c.region},
-						Informal: f.informal, Observed: f.observed,
-					})
-					if isOracleUnsupported(err) {
-						t.Logf("SKIP on(%s, %s, %s): oracle cannot serve this region: %v", c.date, c.region, f.name, err)
-						continue
-					}
-					if err != nil {
-						t.Errorf("On(%s, %s, %s) oracle error: %v", c.date, c.region, f.name, err)
-						continue
-					}
-					assertPairs(t, "on", flexArgs("date", c.date, c.region, f), normalizeGo(got), want)
 				}
 			}
 		})
@@ -221,15 +232,17 @@ func registerBetweenSpec() {
 				{"2021-12-01", "2022-01-15"}, // straddles year boundary, observed shifts
 				{"2025-03-01", "2025-05-31"},
 			}
-			for _, f := range corpusFlags {
-				for _, regions := range corpusRegions {
-					for _, y := range corpusYears {
-						runBetween(t, regions, f, yearStart(y), yearEnd(y))
-					}
-					// partial ranges only on single-region requests to keep the count sane
-					if len(regions) == 1 {
-						for _, p := range partials {
-							runBetween(t, regions, f, p.start, p.end)
+			for _, ora := range oracles {
+				for _, f := range corpusFlags {
+					for _, regions := range corpusRegions {
+						for _, y := range corpusYears {
+							runBetween(t, ora, regions, f, yearStart(y), yearEnd(y))
+						}
+						// partial ranges only on single-region requests to keep the count sane
+						if len(regions) == 1 {
+							for _, p := range partials {
+								runBetween(t, ora, regions, f, p.start, p.end)
+							}
 						}
 					}
 				}
@@ -238,7 +251,7 @@ func registerBetweenSpec() {
 	})
 }
 
-func runBetween(t GinkgoTInterface, regions []string, f flagCombo, s, e string) {
+func runBetween(t GinkgoTInterface, ora *oracle, regions []string, f flagCombo, s, e string) {
 	t.Helper()
 	o := opts(regions, f)
 	got, err := holidays.Between(mustDate(s), mustDate(e), o)
@@ -251,14 +264,14 @@ func runBetween(t GinkgoTInterface, regions []string, f flagCombo, s, e string) 
 		Informal: f.informal, Observed: f.observed,
 	})
 	if isOracleUnsupported(err) {
-		t.Logf("SKIP between(%s..%s, %v, %s): oracle cannot serve this region: %v", s, e, regions, f.name, err)
+		t.Logf("SKIP between(%s..%s, %v, %s): %s oracle cannot serve this region: %v", s, e, regions, f.name, ora.name, err)
 		return
 	}
 	if err != nil {
 		t.Errorf("Between(%s..%s, %v, %s) oracle error: %v", s, e, regions, f.name, err)
 		return
 	}
-	assertPairs(t, "between", flexBetweenArgs(s, e, regions, f), normalizeGo(got), want)
+	assertPairs(t, ora, "between", flexBetweenArgs(s, e, regions, f), normalizeGo(got), want)
 }
 
 // ---- next_holidays -----------------------------------------------------------
@@ -283,28 +296,30 @@ func registerNextHolidaysSpec() {
 				// Go keeps it. See README.md.
 				{"de", "2024-03-01", 12},
 			}
-			for _, f := range corpusFlags {
-				for _, c := range cases {
-					o := opts([]string{c.region}, f)
-					got, err := holidays.NextHolidays(mustDate(c.from), c.count, o)
-					if err != nil {
-						t.Errorf("NextHolidays(%s, %d, %s, %s) Go error: %v", c.from, c.count, c.region, f.name, err)
-						continue
+			for _, ora := range oracles {
+				for _, f := range corpusFlags {
+					for _, c := range cases {
+						o := opts([]string{c.region}, f)
+						got, err := holidays.NextHolidays(mustDate(c.from), c.count, o)
+						if err != nil {
+							t.Errorf("NextHolidays(%s, %d, %s, %s) Go error: %v", c.from, c.count, c.region, f.name, err)
+							continue
+						}
+						want, err := ora.holidayList(request{
+							Func: "next_holidays", Count: c.count, From: c.from,
+							Regions: []string{c.region}, Informal: f.informal, Observed: f.observed,
+						})
+						if isOracleUnsupported(err) {
+							t.Logf("SKIP next_holidays(%s, %d, %s, %s): %s oracle cannot serve this region: %v", c.from, c.count, c.region, f.name, ora.name, err)
+							continue
+						}
+						if err != nil {
+							t.Errorf("NextHolidays(%s, %d, %s, %s) oracle error: %v", c.from, c.count, c.region, f.name, err)
+							continue
+						}
+						args := flexNextArgs(c.from, c.count, c.region, f)
+						assertPairs(t, ora, "next_holidays", args, normalizeGo(got), want)
 					}
-					want, err := ora.holidayList(request{
-						Func: "next_holidays", Count: c.count, From: c.from,
-						Regions: []string{c.region}, Informal: f.informal, Observed: f.observed,
-					})
-					if isOracleUnsupported(err) {
-						t.Logf("SKIP next_holidays(%s, %d, %s, %s): oracle cannot serve this region: %v", c.from, c.count, c.region, f.name, err)
-						continue
-					}
-					if err != nil {
-						t.Errorf("NextHolidays(%s, %d, %s, %s) oracle error: %v", c.from, c.count, c.region, f.name, err)
-						continue
-					}
-					args := flexNextArgs(c.from, c.count, c.region, f)
-					assertPairs(t, "next_holidays", args, normalizeGo(got), want)
 				}
 			}
 		})
@@ -328,28 +343,30 @@ func registerYearHolidaysSpec() {
 				{"gb_eng", "2024-03-01"}, {"nz", "2024-01-01"}, {"fr", "2026-01-01"},
 				{"br", "2024-01-01"}, {"au_nsw", "2024-01-01"},
 			}
-			for _, f := range corpusFlags {
-				for _, c := range cases {
-					o := opts([]string{c.region}, f)
-					got, err := holidays.YearHolidaysFrom(mustDate(c.from), o)
-					if err != nil {
-						t.Errorf("YearHolidaysFrom(%s, %s, %s) Go error: %v", c.from, c.region, f.name, err)
-						continue
+			for _, ora := range oracles {
+				for _, f := range corpusFlags {
+					for _, c := range cases {
+						o := opts([]string{c.region}, f)
+						got, err := holidays.YearHolidaysFrom(mustDate(c.from), o)
+						if err != nil {
+							t.Errorf("YearHolidaysFrom(%s, %s, %s) Go error: %v", c.from, c.region, f.name, err)
+							continue
+						}
+						want, err := ora.holidayList(request{
+							Func: "year_holidays", From: c.from, Regions: []string{c.region},
+							Informal: f.informal, Observed: f.observed,
+						})
+						if isOracleUnsupported(err) {
+							t.Logf("SKIP year_holidays(%s, %s, %s): %s oracle cannot serve this region: %v", c.from, c.region, f.name, ora.name, err)
+							continue
+						}
+						if err != nil {
+							t.Errorf("YearHolidaysFrom(%s, %s, %s) oracle error: %v", c.from, c.region, f.name, err)
+							continue
+						}
+						args := flexYearArgs(c.from, c.region, f)
+						assertPairs(t, ora, "year_holidays", args, normalizeGo(got), want)
 					}
-					want, err := ora.holidayList(request{
-						Func: "year_holidays", From: c.from, Regions: []string{c.region},
-						Informal: f.informal, Observed: f.observed,
-					})
-					if isOracleUnsupported(err) {
-						t.Logf("SKIP year_holidays(%s, %s, %s): oracle cannot serve this region: %v", c.from, c.region, f.name, err)
-						continue
-					}
-					if err != nil {
-						t.Errorf("YearHolidaysFrom(%s, %s, %s) oracle error: %v", c.from, c.region, f.name, err)
-						continue
-					}
-					args := flexYearArgs(c.from, c.region, f)
-					assertPairs(t, "year_holidays", args, normalizeGo(got), want)
 				}
 			}
 		})
@@ -375,29 +392,31 @@ func registerAnyHolidaysDuringWorkWeekSpec() {
 				{"jp", "2024-05-01"}, // Golden Week -> true
 				{"gb_eng", "2024-08-26"},
 			}
-			for _, f := range corpusFlags {
-				for _, c := range cases {
-					o := opts([]string{c.region}, f)
-					got, err := holidays.AnyHolidaysDuringWorkWeek(mustDate(c.date), o)
-					if err != nil {
-						t.Errorf("AnyHolidaysDuringWorkWeek(%s, %s, %s) Go error: %v", c.date, c.region, f.name, err)
-						continue
-					}
-					want, err := ora.boolResult(request{
-						Func: "any_holidays_during_work_week?", Date: c.date,
-						Regions: []string{c.region}, Informal: f.informal, Observed: f.observed,
-					})
-					if isOracleUnsupported(err) {
-						t.Logf("SKIP any_holidays_during_work_week?(%s, %s, %s): oracle cannot serve this region: %v", c.date, c.region, f.name, err)
-						continue
-					}
-					if err != nil {
-						t.Errorf("AnyHolidaysDuringWorkWeek(%s, %s, %s) oracle error: %v", c.date, c.region, f.name, err)
-						continue
-					}
-					if got != want {
-						t.Errorf("any_holidays_during_work_week?(date=%s region=%s %s): Go=%v Ruby=%v",
-							c.date, c.region, f.name, got, want)
+			for _, ora := range oracles {
+				for _, f := range corpusFlags {
+					for _, c := range cases {
+						o := opts([]string{c.region}, f)
+						got, err := holidays.AnyHolidaysDuringWorkWeek(mustDate(c.date), o)
+						if err != nil {
+							t.Errorf("AnyHolidaysDuringWorkWeek(%s, %s, %s) Go error: %v", c.date, c.region, f.name, err)
+							continue
+						}
+						want, err := ora.boolResult(request{
+							Func: "any_holidays_during_work_week?", Date: c.date,
+							Regions: []string{c.region}, Informal: f.informal, Observed: f.observed,
+						})
+						if isOracleUnsupported(err) {
+							t.Logf("SKIP any_holidays_during_work_week?(%s, %s, %s): %s oracle cannot serve this region: %v", c.date, c.region, f.name, ora.name, err)
+							continue
+						}
+						if err != nil {
+							t.Errorf("AnyHolidaysDuringWorkWeek(%s, %s, %s) oracle error: %v", c.date, c.region, f.name, err)
+							continue
+						}
+						if got != want {
+							t.Errorf("any_holidays_during_work_week?(date=%s region=%s %s): Go=%v %s=%v",
+								c.date, c.region, f.name, got, ora.name, want)
+						}
 					}
 				}
 			}
@@ -440,35 +459,41 @@ func registerWildcardCollapseSpec() {
 				{"au_vic_", "2017-01-26", "Australia Day"}, // Regions: ["au"]
 				{"gb_eng_", "2024-03-29", "Good Friday"},   // Regions: ["gb"]
 			}
-			for _, c := range cases {
-				got, err := holidays.On(mustDate(c.date), holidays.Options{Regions: []string{c.region}})
-				if err != nil {
-					t.Errorf("On(%s, %s) Go error: %v", c.date, c.region, err)
-					continue
+			for _, ora := range oracles {
+				for _, c := range cases {
+					got, err := holidays.On(mustDate(c.date), holidays.Options{Regions: []string{c.region}})
+					if err != nil {
+						t.Errorf("On(%s, %s) Go error: %v", c.date, c.region, err)
+						continue
+					}
+					want, err := ora.holidayList(request{Func: "on", Date: c.date, Regions: []string{c.region}})
+					if err != nil {
+						t.Errorf("On(%s, %s) oracle error: %v", c.date, c.region, err)
+						continue
+					}
+					assertPairs(t, ora, "on", flexArgs("date", c.date, c.region, corpusFlags[0]), normalizeGo(got), want)
 				}
-				want, err := ora.holidayList(request{Func: "on", Date: c.date, Regions: []string{c.region}})
-				if err != nil {
-					t.Errorf("On(%s, %s) oracle error: %v", c.date, c.region, err)
-					continue
-				}
-				assertPairs(t, "on", flexArgs("date", c.date, c.region, corpusFlags[0]), normalizeGo(got), want)
 			}
 		})
 
 		It("gb_eng_ matches the oracle's gb_ calendar for a full year", func() {
 			t := GinkgoT()
-			for _, f := range corpusFlags {
-				for _, y := range corpusYears {
-					runBetween(t, []string{"gb_eng_"}, f, yearStart(y), yearEnd(y))
+			for _, ora := range oracles {
+				for _, f := range corpusFlags {
+					for _, y := range corpusYears {
+						runBetween(t, ora, []string{"gb_eng_"}, f, yearStart(y), yearEnd(y))
+					}
 				}
 			}
 		})
 
 		It("au_vic_ matches the oracle's au_ calendar for Jan-Sep", func() {
 			t := GinkgoT()
-			for _, f := range corpusFlags {
-				for _, y := range corpusYears {
-					runBetween(t, []string{"au_vic_"}, f, fmt.Sprintf("%04d-01-01", y), fmt.Sprintf("%04d-09-30", y))
+			for _, ora := range oracles {
+				for _, f := range corpusFlags {
+					for _, y := range corpusYears {
+						runBetween(t, ora, []string{"au_vic_"}, f, fmt.Sprintf("%04d-01-01", y), fmt.Sprintf("%04d-09-30", y))
+					}
 				}
 			}
 		})
@@ -482,14 +507,16 @@ func registerAvailableRegionsSpec() {
 		It("matches the oracle's region universe exactly", func() {
 			t := GinkgoT()
 			goRegions := holidays.AvailableRegions()
-			rubyRegions, err := ora.stringList(request{Func: "available_regions"})
-			if err != nil {
-				t.Fatalf("available_regions oracle error: %v", err)
-			}
-			onlyGo, onlyRuby := diffStrings(goRegions, rubyRegions)
-			if len(onlyGo) > 0 || len(onlyRuby) > 0 {
-				t.Errorf("available_regions mismatch (Go has %d, Ruby has %d)\n  only in Go: %v\n  only in Ruby: %v",
-					len(goRegions), len(rubyRegions), onlyGo, onlyRuby)
+			for _, ora := range oracles {
+				oracleRegions, err := ora.stringList(request{Func: "available_regions"})
+				if err != nil {
+					t.Fatalf("available_regions oracle error: %v", err)
+				}
+				onlyGo, onlyOracle := diffStrings(goRegions, oracleRegions)
+				if len(onlyGo) > 0 || len(onlyOracle) > 0 {
+					t.Errorf("available_regions mismatch (Go has %d, %s has %d)\n  only in Go: %v\n  only in %s: %v",
+						len(goRegions), ora.name, len(oracleRegions), onlyGo, ora.name, onlyOracle)
+				}
 			}
 		})
 	})
@@ -498,9 +525,9 @@ func registerAvailableRegionsSpec() {
 // ---- load_custom round-trip --------------------------------------------------
 
 // registerLoadCustomSpec is a light smoke test: both sides ingest the same tiny
-// throwaway YAML. The oracle reports {"loaded":1}; Go's LoadCustom returns no
-// error and the custom rule resolves. We do not output-compare the gem's
-// load_custom (it merges into global state); we assert both sides accept it.
+// throwaway YAML. Each oracle reports {"loaded":1}; Go's LoadCustom returns no
+// error and the custom rule resolves. We do not output-compare the oracles'
+// load_custom (it merges into global state); we assert every side accepts it.
 func registerLoadCustomSpec() {
 	Context("LoadCustom", func() {
 		It("loads the same custom rule on both sides and Go resolves it", func() {
@@ -514,9 +541,11 @@ func registerLoadCustomSpec() {
 			path := filepath.Join(dir, "parity_smoke.yaml")
 			Expect(os.WriteFile(path, []byte(body), 0o644)).To(Succeed())
 
-			loaded, err := ora.loadCount(request{Func: "load_custom", Files: []string{path}})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(loaded).To(Equal(1))
+			for _, ora := range oracles {
+				loaded, err := ora.loadCount(request{Func: "load_custom", Files: []string{path}})
+				Expect(err).NotTo(HaveOccurred(), "%s load_custom", ora.name)
+				Expect(loaded).To(Equal(1), "%s load_custom count", ora.name)
+			}
 
 			Expect(holidays.LoadCustom(path)).To(Succeed())
 			defer holidays.UnloadCustom(path)
@@ -531,8 +560,10 @@ func registerLoadCustomSpec() {
 
 // ---- vendored-definition isolation -------------------------------------------
 
-// registerVendoredIsolationSpec guards go-holidays-2z0: asking the oracle about
-// one region must never change another region's answer.
+// registerVendoredIsolationSpec guards go-holidays-2z0: asking the Ruby oracle
+// about one region must never change another region's answer. It is
+// Ruby-only: the Python oracle has no vendored data to merge, since
+// holidays-py compiles its definitions in.
 //
 // The gem ships its own vendored copy of the definitions and lazily requires the
 // file for a requested region's parent. Five regions map to an aggregate parent
@@ -554,18 +585,18 @@ func registerVendoredIsolationSpec() {
 				Regions: []string{"gb"}, Observed: true,
 			}
 
-			before, err := ora.holidayList(gbReq)
+			before, err := rubyOracle.holidayList(gbReq)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(before).NotTo(BeEmpty())
 
 			for _, r := range []string{"si", "sk", "ve", "bg_bg"} {
-				_, err := ora.holidayList(request{
+				_, err := rubyOracle.holidayList(request{
 					Func: "year_holidays", From: "2024-01-01", Regions: []string{r},
 				})
 				Expect(err).NotTo(HaveOccurred(), "querying %s must succeed", r)
 			}
 
-			after, err := ora.holidayList(gbReq)
+			after, err := rubyOracle.holidayList(gbReq)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(after).To(Equal(before),
 				"gb resolved differently after querying regions whose parent is an aggregate")
@@ -577,8 +608,8 @@ func registerVendoredIsolationSpec() {
 
 // registerCacheBetweenSpec exercises Go's cache path: CacheBetween over a wide
 // range, then Between over a sub-range must still equal the oracle's `between`
-// for that sub-range. (Go's CacheBetween returns only error, so we do NOT
-// output-compare it directly; the gem's cache_between return is irrelevant.)
+// for each oracle. (Go's CacheBetween returns only error, so we do NOT
+// output-compare it directly; the oracles' cache_between return is irrelevant.)
 func registerCacheBetweenSpec() {
 	Context("CacheBetween", func() {
 		It("keeps a cached sub-range equal to the oracle", func() {
@@ -594,27 +625,30 @@ func registerCacheBetweenSpec() {
 			subStart, subEnd := "2024-06-01", "2024-08-31"
 			got, err := holidays.Between(mustDate(subStart), mustDate(subEnd), o)
 			Expect(err).NotTo(HaveOccurred())
-			want, err := ora.holidayList(request{
-				Func: "between", Start: subStart, End: subEnd, Regions: regions,
-			})
-			Expect(err).NotTo(HaveOccurred())
-			assertPairs(t, "cache_between(sub-range)",
-				flexBetweenArgs(subStart, subEnd, regions, flagCombo{name: "plain"}),
-				normalizeGo(got), want)
+			for _, ora := range oracles {
+				want, err := ora.holidayList(request{
+					Func: "between", Start: subStart, End: subEnd, Regions: regions,
+				})
+				Expect(err).NotTo(HaveOccurred())
+				assertPairs(t, ora, "cache_between(sub-range)",
+					flexBetweenArgs(subStart, subEnd, regions, flagCombo{name: "plain"}),
+					normalizeGo(got), want)
+			}
 		})
 	})
 }
 
 // ---- assertion + arg-formatting helpers --------------------------------------
 
-func assertPairs(t GinkgoTInterface, fn, args string, got, want []pair) {
+// assertPairs reports a mismatch between Go's result (got) and ora's (want).
+func assertPairs(t GinkgoTInterface, ora *oracle, fn, args string, got, want []pair) {
 	t.Helper()
 	if pairsEqual(got, want) {
 		return
 	}
-	onlyGo, onlyRuby := diffPairs(got, want)
-	t.Errorf("%s mismatch [%s]: Go=%d Ruby=%d%s", fn, args, len(got), len(want),
-		formatDiff(onlyGo, onlyRuby))
+	onlyGo, onlyOracle := diffPairs(got, want)
+	t.Errorf("%s mismatch [%s]: Go=%d %s=%d%s", fn, args, len(got), ora.name, len(want),
+		formatDiff(onlyGo, onlyOracle, ora.name))
 }
 
 func diffStrings(a, b []string) (onlyA, onlyB []string) {

@@ -16,18 +16,20 @@ difference, and which one is wrong is decided case by case. Every difference mus
 the results. Nothing is skipped, allowlisted, or explained away silently.
 
 This repo is deliberately separate from the implementations. Its checks never
-gate a PR in `holidays` or `go-holidays`: a red run here is a signal to go fix
-something.
+gate a PR in `holidays`, `go-holidays` or `python-holidays`: a red run here is
+a signal to go fix something.
 
 | Implementation | Repo | Pinned version | Tracked branch |
 |----------------|------|----------------|----------------|
 | Ruby | [holidays/holidays](https://github.com/holidays/holidays) | 11.9.1 (`ruby/Gemfile`) | `main` |
 | Go | [holidays/go-holidays](https://github.com/holidays/go-holidays) | v1.3.0 (`go/go.mod`) | `main` |
+| Python | [holidays/python-holidays](https://github.com/holidays/python-holidays) | 0.1.0 (`python/requirements.txt`) | `main` |
 | Data | [holidays/definitions](https://github.com/holidays/definitions) | v9.4.0 (`definitions/` submodule) | whatever go-holidays pins |
 
 The pinned versions are the ones the blocking `Pinned` job tests. Keep them in
 step: `definitions/` must be the commit the pinned go-holidays release pins,
-and the gem should be the release that ships the same definitions version.
+and the gem and holidays-py should be the releases that ship the same
+definitions version.
 When you bump a pin, update this table too.
 
 ## Three checks
@@ -38,14 +40,15 @@ tip`.
 
 | Check (job name in CI) | Versions | Blocking? |
 |-------|----------|-----------|
-| `Pinned (blocking): Go go-holidays <v> = Ruby holidays <v>, definitions <v>` | the pins in this repo | Yes. If the pinned versions disagree, that has to be fixed. |
-| `Latest releases (non-blocking): Go go-holidays <v> = Ruby holidays <v>, definitions <v>` | the newest published release of go-holidays and of the gem, resolved fresh each run | No. Never make it required. A red run means a release has already shipped that breaks parity: the pin needs bumping, or the new release needs fixing. |
-| `Unreleased (non-blocking): Go go-holidays main@<sha> = Ruby holidays main@<sha>, definitions <v>` | tip of go-holidays `main` and the gem's `main` | No. Never make it required. A red run is an early warning that unreleased work would break parity before it ever ships. |
+| `Pinned (blocking): Go go-holidays <v> = Ruby holidays <v> = Python holidays-py <v>, definitions <v>` | the pins in this repo | Yes. If the pinned versions disagree, that has to be fixed. |
+| `Latest releases (non-blocking): Go go-holidays <v> = Ruby holidays <v> = Python holidays-py <v>, definitions <v>` | the newest published release of go-holidays, the gem and holidays-py, resolved fresh each run | No. Never make it required. A red run means a release has already shipped that breaks parity: the pin needs bumping, or the new release needs fixing. |
+| `Unreleased (non-blocking): Go go-holidays main@<sha> = Ruby holidays main@<sha> = Python holidays-py main@<sha>, definitions <v>` | tip of go-holidays `main`, the gem's `main` and holidays-py `main` | No. Never make it required. A red run is an early warning that unreleased work would break parity before it ever ships. |
 
 Each job name lists the exact versions it tested (worked out first by
 `scripts/resolve-versions.sh`), and `=` means every call gave identical output.
-A red job means the implementations disagree, and its log lists every
-difference.
+Every check compares Go with Ruby and Go with Python, call by call, so a green
+job means all three agree. A red job means two implementations disagree, and
+its log lists every difference, naming the implementation on each side.
 
 The checks can coincide (nothing released past the pin, or nothing on `main`
 past the latest tag), but they answer different questions and diverge as soon
@@ -60,8 +63,11 @@ when the latest releases are exactly the pins.
 
 For `latest release` and `main`, `definitions/` is checked out at the commit
 that go-holidays version pins, via `scripts/use-latest-release.sh` and
-`scripts/use-main.sh`. Bumping a pin in `go/go.mod`, `ruby/Gemfile`, or
-`definitions/` makes a new release the blocking baseline.
+`scripts/use-main.sh`. That only feeds the Ruby oracle: Go and holidays-py
+compile their definitions in, so a holidays-py release on different
+definitions shows up as a difference. Bumping a pin in `go/go.mod`,
+`ruby/Gemfile`, `python/requirements.txt`, or `definitions/` makes a new
+release the blocking baseline.
 
 ## Running
 
@@ -72,16 +78,21 @@ make parity-main     # go-holidays main + gem main (non-blocking)
 ```
 
 `make parity-latest` and `make parity-main` both work in a temporary copy of
-the tree, so your `go/go.mod` and `definitions/` checkout are left alone. Both
-need an authenticated `gh`.
+the tree, so your `go/go.mod`, `python/requirements.txt`, `python/.venv` and
+`definitions/` checkout are left alone. Both need an authenticated `gh`.
 
 **Prerequisites:**
 - Go (see `go/go.mod`).
 - Ruby with the pinned `holidays` gem installed. The oracle activates
   `ruby/Gemfile` via `bundler/setup`, so run `bundle install` from `ruby/`.
+- Python 3 and the Python oracle's environment, built by `make python-env`
+  into `python/.venv` with the holidays-py release pinned in
+  `python/requirements.txt`. To check an unreleased holidays-py, build it from
+  a local checkout instead: `make python-env
+  PYTHON_HOLIDAYS_SRC=../python-holidays`.
 - The `definitions/` submodule checked out (`git submodule update --init
   definitions`). Without it the gem falls back to its own bundled data and
   regions diverge; `make parity` refuses to run in that state.
 
-`make smoke` runs only the Ruby oracle smoke check, and `make vet` vets the Go
-harness.
+`make smoke` runs only the Ruby and Python oracle smoke checks, and `make vet`
+vets the Go harness.

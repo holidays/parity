@@ -1,7 +1,7 @@
 name: "Parity: pinned versions"
 
 # The blocking check. Runs the versions pinned in this repo (go/go.mod,
-# ruby/Gemfile.lock, and the definitions/ submodule). If this fails, the pinned
+# ruby/Gemfile.lock, python/requirements.txt, and the definitions/ submodule). If this fails, the pinned
 # implementations disagree and that has to be fixed. The job name carries the
 # pinned versions, so if it is a required status check in branch protection,
 # update the required name whenever a pin is bumped.
@@ -29,6 +29,8 @@ jobs:
       go_ref: ${{ steps.resolve.outputs.go_ref }}
       ruby: ${{ steps.resolve.outputs.ruby }}
       ruby_ref: ${{ steps.resolve.outputs.ruby_ref }}
+      py: ${{ steps.resolve.outputs.py }}
+      py_ref: ${{ steps.resolve.outputs.py_ref }}
       defs: ${{ steps.resolve.outputs.defs }}
       defs_sha: ${{ steps.resolve.outputs.defs_sha }}
     steps:
@@ -39,7 +41,7 @@ jobs:
         run: scripts/resolve-versions.sh pinned
 
   pinned:
-    name: "Pinned (blocking): Go go-holidays ${{ needs.versions.outputs.go }} = Ruby holidays ${{ needs.versions.outputs.ruby }}, definitions ${{ needs.versions.outputs.defs }}"
+    name: "Pinned (blocking): Go go-holidays ${{ needs.versions.outputs.go }} = Ruby holidays ${{ needs.versions.outputs.ruby }} = Python holidays-py ${{ needs.versions.outputs.py }}, definitions ${{ needs.versions.outputs.defs }}"
     needs: versions
     runs-on: ubuntu-latest
     steps:
@@ -55,9 +57,17 @@ jobs:
           ruby-version: "3.4"
           bundler-cache: true
           working-directory: ruby
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: python/requirements.txt
+      - name: Build the Python oracle's environment (holidays-py pinned by python/requirements.txt)
+        run: make python-env
       # Runs the curated corpus plus the full 1970-2050 exhaustive sweep of the
       # Go port (version pinned in go/go.mod) against the holidays gem pinned by
-      # ruby/Gemfile.lock. The -timeout=20m (in the Makefile) covers shared
+      # ruby/Gemfile.lock and the holidays-py release pinned by
+      # python/requirements.txt. The -timeout=20m (in the Makefile) covers shared
       # runners being slower than a local box.
-      - name: Compare Go and Ruby output (curated cases plus 1970-2050 sweep of every region)
+      - name: Compare Go with Ruby and Python output (curated cases plus 1970-2050 sweep of every region)
         run: make parity

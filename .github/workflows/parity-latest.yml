@@ -46,6 +46,8 @@ jobs:
       go_ref: ${{ steps.resolve.outputs.go_ref }}
       ruby: ${{ steps.resolve.outputs.ruby }}
       ruby_ref: ${{ steps.resolve.outputs.ruby_ref }}
+      py: ${{ steps.resolve.outputs.py }}
+      py_ref: ${{ steps.resolve.outputs.py_ref }}
       defs: ${{ steps.resolve.outputs.defs }}
       defs_sha: ${{ steps.resolve.outputs.defs_sha }}
       skip: ${{ steps.skip.outputs.skip }}
@@ -69,16 +71,18 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           GO_REF: ${{ steps.resolve.outputs.go_ref }}
           RUBY_REF: ${{ steps.resolve.outputs.ruby_ref }}
+          PY_REF: ${{ steps.resolve.outputs.py_ref }}
           DEFS_SHA: ${{ steps.resolve.outputs.defs_sha }}
         run: |
-          pinned="$(GITHUB_OUTPUT= scripts/resolve-versions.sh pinned | grep -E '^(go_ref|ruby_ref|defs_sha)=')"
-          latest="$(printf 'go_ref=%s\nruby_ref=%s\ndefs_sha=%s\n' "$GO_REF" "$RUBY_REF" "$DEFS_SHA")"
+          pinned="$(GITHUB_OUTPUT= scripts/resolve-versions.sh pinned | grep -E '^(go_ref|ruby_ref|py_ref|defs_sha)=')"
+          latest="$(printf 'go_ref=%s\nruby_ref=%s\npy_ref=%s\ndefs_sha=%s\n' "$GO_REF" "$RUBY_REF" "$PY_REF" "$DEFS_SHA")"
           skip=false
           if [ "$pinned" = "$latest" ] && [ "$EVENT" != workflow_dispatch ]; then
             skip=true
             if [ "$EVENT" != schedule ] && ! git diff --quiet "$BASE" HEAD -- \
               scripts/use-latest-release.sh scripts/resolve-versions.sh \
-              ruby/Gemfile.latest Makefile .github/workflows/parity-latest.yml; then
+              ruby/Gemfile.latest python/requirements.txt Makefile \
+              .github/workflows/parity-latest.yml; then
               skip=false
             fi
           fi
@@ -88,7 +92,7 @@ jobs:
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
 
   latest:
-    name: "Latest releases (non-blocking): Go go-holidays ${{ needs.versions.outputs.go }} = Ruby holidays ${{ needs.versions.outputs.ruby }}, definitions ${{ needs.versions.outputs.defs }}"
+    name: "Latest releases (non-blocking): Go go-holidays ${{ needs.versions.outputs.go }} = Ruby holidays ${{ needs.versions.outputs.ruby }} = Python holidays-py ${{ needs.versions.outputs.py }}, definitions ${{ needs.versions.outputs.defs }}"
     needs: versions
     if: needs.versions.outputs.skip != 'true'
     runs-on: ubuntu-latest
@@ -106,13 +110,20 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
-      - name: Compare Go and Ruby output (curated cases plus 1970-2050 sweep of every region)
+      # use-latest-release.sh builds python/.venv itself, with holidays-py
+      # pinned to the release the versions job resolved.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Compare Go with Ruby and Python output (curated cases plus 1970-2050 sweep of every region)
         env:
           GH_TOKEN: ${{ github.token }}
           PARITY_GO: ${{ needs.versions.outputs.go }}
           PARITY_GO_REF: ${{ needs.versions.outputs.go_ref }}
           PARITY_RUBY: ${{ needs.versions.outputs.ruby }}
           PARITY_RUBY_REF: ${{ needs.versions.outputs.ruby_ref }}
+          PARITY_PY: ${{ needs.versions.outputs.py }}
+          PARITY_PY_REF: ${{ needs.versions.outputs.py_ref }}
           PARITY_DEFS: ${{ needs.versions.outputs.defs }}
           PARITY_DEFS_SHA: ${{ needs.versions.outputs.defs_sha }}
         run: make parity-latest
@@ -120,7 +131,7 @@ jobs:
         if: failure()
         run: >-
           echo "::warning title=Parity against latest release::A published
-          release of go-holidays or holidays disagrees with the other. Not
+          release of go-holidays, holidays or holidays-py disagrees with the others. Not
           blocking. See the compare step for the mismatches and the
           versions tested."
 
@@ -144,7 +155,7 @@ jobs:
           ALERT_TITLE: "Nightly parity failing: latest releases"
           ALERT_ASSIGNEE: ppeble
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          VERSIONS: "Go go-holidays ${{ needs.versions.outputs.go }}, Ruby holidays ${{ needs.versions.outputs.ruby }}, definitions ${{ needs.versions.outputs.defs }}"
+          VERSIONS: "Go go-holidays ${{ needs.versions.outputs.go }}, Ruby holidays ${{ needs.versions.outputs.ruby }}, Python holidays-py ${{ needs.versions.outputs.py }}, definitions ${{ needs.versions.outputs.defs }}"
           VERSIONS_RESULT: ${{ needs.versions.result }}
           COMPARE_RESULT: ${{ needs.latest.result }}
         run: |

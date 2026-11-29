@@ -76,54 +76,62 @@ const maxReportedMismatches = 50
 // go test file order.
 func registerSweepSpecs() {
 	Context("ExhaustiveYearSweep", func() {
-		It("matches the oracle for every serviceable region and year in range", func() {
+		It("matches every oracle for every serviceable region and year in range", func() {
 			t := GinkgoT()
 			regions := availableRegionsSorted(t)
-
-			fmt.Fprintf(os.Stdout, "[parity sweep] probing %d regions for oracle support\n", len(regions))
-			var probed int64
-			stopProbe := startSweepHeartbeat("probe", &probed, len(regions))
-			serviceable, unsupported := partitionByOracleSupport(t, regions, &probed)
-			stopProbe()
-			// Echoed to stdout as well as the buffered spec log: it frames the
-			// per-region heartbeats that follow with the count they run against.
-			fmt.Fprintf(os.Stdout, "[parity sweep] coverage: %d regions, %d serviceable, %d oracle-unsupported\n",
-				len(regions), len(serviceable), len(unsupported))
-			t.Logf("coverage: %d regions total, %d serviceable, %d oracle-unsupported",
-				len(regions), len(serviceable), len(unsupported))
-			if len(unsupported) > 0 {
-				t.Logf("oracle-unsupported regions (skipped, e.g. gem needs a Ruby-coded module): %v", unsupported)
-			}
-
-			years := sweepYearEnd - sweepYearStart + 1
-			var c sweepCounters
-			// Shard serviceable regions across sweepPool (sweepPoolSize independent
-			// Ruby oracle subprocesses; ora is sweepPool[0]) and sweep each shard
-			// concurrently. Older gems (9.1.0) accumulated cross-region global-state
-			// pollution across many load_custom queries, which once forced a fresh
-			// per-region oracle (spawn ruby + reload all 80 YAML, ~287x) and made
-			// this sweep take minutes. Gem 9.1.2 (#344, region load-order) and
-			// 10.0.0 (#352, function_modifier merge) fixed that, so each pool member
-			// is warmed once and reused for its whole shard. sweepCounters.mu makes
-			// the shared tally safe for the concurrent writers below.
-			var swept int64
-			stopSweep := startSweepHeartbeat("regions", &swept, len(serviceable))
-			sweepRegionsConcurrently(t, sweepPool, serviceable, &c, &swept)
-			stopSweep()
-
-			fmt.Fprintf(os.Stdout, "[parity sweep] done: %d comparisons, %d mismatches, %d mutual lunar-boundary confirmations\n",
-				c.comparisons, c.mismatches, c.lunarBoundary)
-			t.Logf("exhaustive year sweep: %d comparisons across %d serviceable regions x %d years x %d flag combos; %d mismatches, %d mutual lunar-boundary confirmations",
-				c.comparisons, len(serviceable), years, len(corpusFlags), c.mismatches, c.lunarBoundary)
-			for _, msg := range c.failMessages {
-				t.Log(msg)
-			}
-			if c.failCount > 0 {
-				t.Errorf("year sweep: %d failures total (%d reported above); see messages and summary tally",
-					c.failCount, len(c.failMessages))
+			for i, ora := range oracles {
+				sweepOracle(t, ora, sweepPools[i], regions)
 			}
 		})
 	})
+}
+
+// sweepOracle runs the exhaustive year sweep of every region in regions that
+// ora can serve, sharded across pool (ora's sweep pool).
+func sweepOracle(t GinkgoTInterface, ora *oracle, pool []*oracle, regions []string) {
+	t.Helper()
+	fmt.Fprintf(os.Stdout, "[parity sweep] %s: probing %d regions for oracle support\n", ora.name, len(regions))
+	var probed int64
+	stopProbe := startSweepHeartbeat(ora.name+" probe", &probed, len(regions))
+	serviceable, unsupported := partitionByOracleSupport(t, ora, regions, &probed)
+	stopProbe()
+	// Echoed to stdout as well as the buffered spec log: it frames the
+	// per-region heartbeats that follow with the count they run against.
+	fmt.Fprintf(os.Stdout, "[parity sweep] %s coverage: %d regions, %d serviceable, %d oracle-unsupported\n",
+		ora.name, len(regions), len(serviceable), len(unsupported))
+	t.Logf("%s coverage: %d regions total, %d serviceable, %d oracle-unsupported",
+		ora.name, len(regions), len(serviceable), len(unsupported))
+	if len(unsupported) > 0 {
+		t.Logf("%s oracle-unsupported regions (skipped, e.g. gem needs a Ruby-coded module): %v", ora.name, unsupported)
+	}
+
+	years := sweepYearEnd - sweepYearStart + 1
+	var c sweepCounters
+	// Shard serviceable regions across pool (sweepPoolSize independent
+	// subprocesses of this oracle; ora is pool[0]) and sweep each shard
+	// concurrently. For the Ruby oracle, older gems (9.1.0) accumulated cross-region global-state
+	// pollution across many load_custom queries, which once forced a fresh
+	// per-region oracle (spawn ruby + reload all 80 YAML, ~287x) and made
+	// this sweep take minutes. Gem 9.1.2 (#344, region load-order) and
+	// 10.0.0 (#352, function_modifier merge) fixed that, so each pool member
+	// is warmed once and reused for its whole shard. sweepCounters.mu makes
+	// the shared tally safe for the concurrent writers below.
+	var swept int64
+	stopSweep := startSweepHeartbeat(ora.name+" regions", &swept, len(serviceable))
+	sweepRegionsConcurrently(t, pool, serviceable, &c, &swept)
+	stopSweep()
+
+	fmt.Fprintf(os.Stdout, "[parity sweep] %s done: %d comparisons, %d mismatches, %d mutual lunar-boundary confirmations\n",
+		ora.name, c.comparisons, c.mismatches, c.lunarBoundary)
+	t.Logf("exhaustive year sweep (Go vs %s): %d comparisons across %d serviceable regions x %d years x %d flag combos; %d mismatches, %d mutual lunar-boundary confirmations",
+		ora.name, c.comparisons, len(serviceable), years, len(corpusFlags), c.mismatches, c.lunarBoundary)
+	for _, msg := range c.failMessages {
+		t.Log(msg)
+	}
+	if c.failCount > 0 {
+		t.Errorf("year sweep (Go vs %s): %d failures total (%d reported above); see messages and summary tally",
+			ora.name, c.failCount, len(c.failMessages))
+	}
 }
 
 // sweepWildcardRegions is a curated representative sample for the
@@ -158,25 +166,27 @@ var sweepWildcardRegions = []string{
 // Go-side test coverage.
 func registerWildcardSweepSpec() {
 	Context("ExhaustiveWildcardSweep", func() {
-		It("matches the oracle for a representative sample of wildcard-collapsed regions", func() {
+		It("matches every oracle for a representative sample of wildcard-collapsed regions", func() {
 			t := GinkgoT()
 			years := sweepYearEnd - sweepYearStart + 1
-			var c sweepCounters
-			var swept int64
-			stopSweep := startSweepHeartbeat("wildcard regions", &swept, len(sweepWildcardRegions))
-			sweepRegionsConcurrently(t, sweepPool, sweepWildcardRegions, &c, &swept)
-			stopSweep()
+			for i, ora := range oracles {
+				var c sweepCounters
+				var swept int64
+				stopSweep := startSweepHeartbeat(ora.name+" wildcard regions", &swept, len(sweepWildcardRegions))
+				sweepRegionsConcurrently(t, sweepPools[i], sweepWildcardRegions, &c, &swept)
+				stopSweep()
 
-			fmt.Fprintf(os.Stdout, "[parity sweep] wildcard done: %d comparisons, %d mismatches, %d mutual lunar-boundary confirmations\n",
-				c.comparisons, c.mismatches, c.lunarBoundary)
-			t.Logf("exhaustive wildcard sweep: %d comparisons across %d regions x %d years x %d flag combos; %d mismatches, %d mutual lunar-boundary confirmations",
-				c.comparisons, len(sweepWildcardRegions), years, len(corpusFlags), c.mismatches, c.lunarBoundary)
-			for _, msg := range c.failMessages {
-				t.Log(msg)
-			}
-			if c.failCount > 0 {
-				t.Errorf("wildcard sweep: %d failures total (%d reported above); see messages and summary tally",
-					c.failCount, len(c.failMessages))
+				fmt.Fprintf(os.Stdout, "[parity sweep] %s wildcard done: %d comparisons, %d mismatches, %d mutual lunar-boundary confirmations\n",
+					ora.name, c.comparisons, c.mismatches, c.lunarBoundary)
+				t.Logf("exhaustive wildcard sweep (Go vs %s): %d comparisons across %d regions x %d years x %d flag combos; %d mismatches, %d mutual lunar-boundary confirmations",
+					ora.name, c.comparisons, len(sweepWildcardRegions), years, len(corpusFlags), c.mismatches, c.lunarBoundary)
+				for _, msg := range c.failMessages {
+					t.Log(msg)
+				}
+				if c.failCount > 0 {
+					t.Errorf("wildcard sweep (Go vs %s): %d failures total (%d reported above); see messages and summary tally",
+						ora.name, c.failCount, len(c.failMessages))
+				}
 			}
 		})
 	})
@@ -271,25 +281,26 @@ func sweepRegion(t GinkgoTInterface, ro *oracle, region string, c *sweepCounters
 	}
 	cache, err := ro.yearHolidaysRange(region, sweepYearStart, sweepYearEnd, combos)
 	if err != nil {
-		c.recordFailure("year_holidays_range(%s) oracle error: %v", region, err)
+		c.recordFailure("year_holidays_range(%s) %s oracle error: %v", region, ro.name, err)
 		return
 	}
 	for year := sweepYearStart; year <= sweepYearEnd; year++ {
 		from := fmt.Sprintf("%04d-01-01", year)
 		for _, f := range corpusFlags {
-			compareYear(t, region, year, from, f, cache, c)
+			compareYear(t, ro.name, region, year, from, f, cache, c)
 		}
 	}
 }
 
 // compareYear runs one (region, year, flag) comparison and updates the tally,
 // reading the oracle's answer from the region's batched result cache.
-func compareYear(t GinkgoTInterface, region string, year int, from string, f flagCombo, cache map[sweepKey]sweepEntry, c *sweepCounters) {
+// oracleName labels the oracle side in failure messages.
+func compareYear(t GinkgoTInterface, oracleName, region string, year int, from string, f flagCombo, cache map[sweepKey]sweepEntry, c *sweepCounters) {
 	t.Helper()
 	entry, ok := cache[sweepKey{year: year, informal: f.informal, observed: f.observed}]
 	if !ok {
-		c.recordFailure("year sweep [region=%s year=%d %s]: no oracle entry in batched result",
-			region, year, f.name)
+		c.recordFailure("year sweep [region=%s year=%d %s]: no %s oracle entry in batched result",
+			region, year, f.name, oracleName)
 		return
 	}
 	hs, err := holidays.YearHolidaysFrom(mustDate(from), opts([]string{region}, f))
@@ -306,8 +317,8 @@ func compareYear(t GinkgoTInterface, region string, year int, from string, f fla
 				c.addLunarBoundary()
 				return
 			}
-			c.recordFailure("lunar boundary [region=%s year=%d %s]: Go errored (%v) but Ruby resolved the year",
-				region, year, f.name, err)
+			c.recordFailure("lunar boundary [region=%s year=%d %s]: Go errored (%v) but %s resolved the year",
+				region, year, f.name, err, oracleName)
 			return
 		}
 		c.recordFailure("YearHolidaysFrom(%s, %s, %s) Go error: %v", from, region, f.name, err)
@@ -323,7 +334,7 @@ func compareYear(t GinkgoTInterface, region string, year int, from string, f fla
 	if entry.oracleErr != "" {
 		// A region serviceable at the probe year should stay serviceable; treat any
 		// later oracle error as a real failure to investigate.
-		c.recordFailure("year_holidays(%s, %s, %s) oracle error: %v", from, region, f.name, entry.oracleErr)
+		c.recordFailure("year_holidays(%s, %s, %s) %s oracle error: %v", from, region, f.name, oracleName, entry.oracleErr)
 		return
 	}
 	want := dedupePairs(entry.pairs)
@@ -331,10 +342,10 @@ func compareYear(t GinkgoTInterface, region string, year int, from string, f fla
 	if pairsEqual(got, want) {
 		return
 	}
-	onlyGo, onlyRuby := diffPairs(got, want)
+	onlyGo, onlyOracle := diffPairs(got, want)
 	c.addMismatch()
-	c.recordFailure("year sweep mismatch [region=%s year=%d %s]: Go=%d Ruby=%d%s",
-		region, year, f.name, len(got), len(want), formatDiff(onlyGo, onlyRuby))
+	c.recordFailure("year sweep mismatch [region=%s year=%d %s]: Go=%d %s=%d%s",
+		region, year, f.name, len(got), oracleName, len(want), formatDiff(onlyGo, onlyOracle, oracleName))
 }
 
 // isLunarRangeError reports whether a Go error is the lunar-table upper-bound
@@ -381,7 +392,7 @@ func availableRegionsSorted(t GinkgoTInterface) []string {
 // partitionByOracleSupport probes each region once (a single year_holidays
 // call) and splits the set into regions the oracle can serve and those it
 // cannot (the gem raising "uninitialized constant Holidays::...").
-func partitionByOracleSupport(t GinkgoTInterface, regions []string, probed *int64) (serviceable, unsupported []string) {
+func partitionByOracleSupport(t GinkgoTInterface, ora *oracle, regions []string, probed *int64) (serviceable, unsupported []string) {
 	t.Helper()
 	const probeFrom = "2024-01-01"
 	for _, region := range regions {
@@ -391,7 +402,7 @@ func partitionByOracleSupport(t GinkgoTInterface, regions []string, probed *int6
 		case isOracleUnsupported(err):
 			unsupported = append(unsupported, region)
 		case err != nil:
-			t.Errorf("probe year_holidays(%s, %s) oracle error: %v", probeFrom, region, err)
+			t.Errorf("probe year_holidays(%s, %s) %s oracle error: %v", probeFrom, region, ora.name, err)
 		default:
 			serviceable = append(serviceable, region)
 		}
