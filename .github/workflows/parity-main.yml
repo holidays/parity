@@ -1,7 +1,7 @@
 name: "Parity: unreleased main branches"
 
 # The non-blocking early warning. Runs go-holidays main against the gem's
-# master, with definitions at whatever commit go-holidays main pins (see
+# main, with definitions at whatever commit go-holidays main pins (see
 # scripts/use-main.sh). Do NOT make this a required status check: a red run
 # here means an upcoming release would break parity, which is worth knowing
 # before it ships, but it must never gate a PR. The nightly schedule catches
@@ -84,7 +84,7 @@ jobs:
         if: failure()
         run: >-
           echo "::warning title=Parity against main::go-holidays main and
-          holidays master disagree. Not blocking. See the compare step for the
+          holidays main disagree. Not blocking. See the compare step for the
           mismatches and the versions tested."
 
   # A nightly failure opens (or comments on) an issue assigned to

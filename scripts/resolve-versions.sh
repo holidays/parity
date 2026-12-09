@@ -10,7 +10,7 @@
 #
 #   go         go-holidays, for display    (v1.1.0, or main@<short sha>)
 #   go_ref     what `go get` should fetch  (v1.1.0, or a full sha)
-#   ruby       the gem, for display        (11.7.0, or master@<short sha>)
+#   ruby       the gem, for display        (11.7.0, or main@<short sha>)
 #   ruby_ref   what bundler should install (11.7.0, or a full sha)
 #   defs       definitions, for display    (v9.2.0, or a short sha if untagged)
 #   defs_sha   the definitions commit to check out
@@ -70,8 +70,8 @@ latest)
 main)
 	go_ref="$(branch_sha "$GO_REPO" main)"
 	go="main@${go_ref:0:7}"
-	ruby_ref="$(branch_sha "$GEM_REPO" master)"
-	ruby="master@${ruby_ref:0:7}"
+	ruby_ref="$(branch_sha "$GEM_REPO" main)"
+	ruby="main@${ruby_ref:0:7}"
 	defs_sha="$(defs_pinned_by "$go_ref")"
 	;;
 *)
