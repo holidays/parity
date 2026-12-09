@@ -150,6 +150,9 @@ jobs:
         run: |
           if [ "$VERSIONS_RESULT" = failure ] || [ "$COMPARE_RESULT" = failure ]; then
             scripts/nightly-alert.sh failure
-          elif [ "$COMPARE_RESULT" = success ]; then
+          # A skipped comparison means latest matched the pins, which the
+          # pinned workflow already tests, so it counts as a pass.
+          elif [ "$COMPARE_RESULT" = success ] ||
+            { [ "$COMPARE_RESULT" = skipped ] && [ "$VERSIONS_RESULT" = success ]; }; then
             scripts/nightly-alert.sh success
           fi
