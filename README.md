@@ -21,9 +21,9 @@ something.
 
 | Implementation | Repo | Pinned version | Tracked branch |
 |----------------|------|----------------|----------------|
-| Ruby | [holidays/holidays](https://github.com/holidays/holidays) | 11.8.0 (`ruby/Gemfile`) | `main` |
-| Go | [holidays/go-holidays](https://github.com/holidays/go-holidays) | v1.2.0 (`go/go.mod`) | `main` |
-| Data | [holidays/definitions](https://github.com/holidays/definitions) | v9.3.0 (`definitions/` submodule) | whatever go-holidays pins |
+| Ruby | [holidays/holidays](https://github.com/holidays/holidays) | 11.9.1 (`ruby/Gemfile`) | `main` |
+| Go | [holidays/go-holidays](https://github.com/holidays/go-holidays) | v1.3.0 (`go/go.mod`) | `main` |
+| Data | [holidays/definitions](https://github.com/holidays/definitions) | v9.4.0 (`definitions/` submodule) | whatever go-holidays pins |
 
 The pinned versions are the ones the blocking `Pinned` job tests. Keep them in
 step: `definitions/` must be the commit the pinned go-holidays release pins,
