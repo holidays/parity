@@ -31,8 +31,10 @@ else
 	eval "$(scripts/resolve-versions.sh main)"
 fi
 
-# GOPROXY=direct so a cached proxy answer can never hide a newer commit.
-(cd go && GOPROXY=direct go get "$GO_MODULE@$go_ref")
+# go-holidays skips the module proxy, so a cached proxy answer can never hide a
+# newer commit. Every other dependency still comes from the proxy, so an outage
+# at some dependency's own host (gopkg.in, say) cannot fail the run.
+(cd go && GONOPROXY="$GO_MODULE" go get "$GO_MODULE@$go_ref")
 
 # Pin the gem to the resolved commit in this (temporary) copy's Gemfile, so
 # the oracle loads exactly that commit every time it starts.

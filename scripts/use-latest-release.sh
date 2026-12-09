@@ -38,7 +38,8 @@ else
 	eval "$(scripts/resolve-versions.sh latest)"
 fi
 
-(cd go && GOPROXY=direct go get "$GO_MODULE@$go_ref")
+# Only go-holidays skips the module proxy, as in use-main.sh.
+(cd go && GONOPROXY="$GO_MODULE" go get "$GO_MODULE@$go_ref")
 
 # Pin the gem to the resolved release in this (temporary) copy's Gemfile, so
 # the oracle loads exactly that release every time it starts.
