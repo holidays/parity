@@ -3,7 +3,7 @@
 # instead of the pinned versions, for the non-blocking "main" parity check:
 #
 #   go-holidays  main    via `go get` in go/ (rewrites go.mod and go.sum)
-#   holidays     master  via ruby/Gemfile.main, pinned here to the resolved
+#   holidays     main    via ruby/Gemfile.main, pinned here to the resolved
 #                        commit (the caller sets BUNDLE_GEMFILE to it)
 #   definitions          checked out at whatever commit go-holidays main pins,
 #                        because Go compiles its definitions in and the oracle
@@ -36,7 +36,7 @@ fi
 
 # Pin the gem to the resolved commit in this (temporary) copy's Gemfile, so
 # the oracle loads exactly that commit every time it starts.
-sed -i.bak "s/branch: \"master\"/ref: \"$ruby_ref\"/" "$GEMFILE" && rm -f "$GEMFILE.bak"
+sed -i.bak "s/branch: \"main\"/ref: \"$ruby_ref\"/" "$GEMFILE" && rm -f "$GEMFILE.bak"
 grep -q "ref: \"$ruby_ref\"" "$GEMFILE"
 rm -f "$GEMFILE.lock"
 BUNDLE_GEMFILE="$GEMFILE" bundle install --quiet

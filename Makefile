@@ -18,7 +18,7 @@ parity:
 	}
 	cd go && $(GO) test -count=1 -v -timeout=20m ./...
 
-# parity-main runs the same suite against go-holidays main and the gem's master
+# parity-main runs the same suite against go-holidays main and the gem's main
 # (the non-blocking check). scripts/use-main.sh rewrites go.mod and the
 # definitions checkout, so this works in a temporary copy of the tree and leaves
 # yours untouched. Needs an authenticated gh (in Actions, GH_TOKEN).

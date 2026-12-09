@@ -21,7 +21,7 @@ something.
 
 | Implementation | Repo | Pinned version | Tracked branch |
 |----------------|------|----------------|----------------|
-| Ruby | [holidays/holidays](https://github.com/holidays/holidays) | 11.8.0 (`ruby/Gemfile`) | `master` |
+| Ruby | [holidays/holidays](https://github.com/holidays/holidays) | 11.8.0 (`ruby/Gemfile`) | `main` |
 | Go | [holidays/go-holidays](https://github.com/holidays/go-holidays) | v1.2.0 (`go/go.mod`) | `main` |
 | Data | [holidays/definitions](https://github.com/holidays/definitions) | v9.3.0 (`definitions/` submodule) | whatever go-holidays pins |
 
@@ -40,7 +40,7 @@ tip`.
 |-------|----------|-----------|
 | `Pinned (blocking): Go go-holidays <v> = Ruby holidays <v>, definitions <v>` | the pins in this repo | Yes. If the pinned versions disagree, that has to be fixed. |
 | `Latest releases (non-blocking): Go go-holidays <v> = Ruby holidays <v>, definitions <v>` | the newest published release of go-holidays and of the gem, resolved fresh each run | No. Never make it required. A red run means a release has already shipped that breaks parity: the pin needs bumping, or the new release needs fixing. |
-| `Unreleased (non-blocking): Go go-holidays main@<sha> = Ruby holidays master@<sha>, definitions <v>` | tip of go-holidays `main` and the gem's `master` | No. Never make it required. A red run is an early warning that unreleased work would break parity before it ever ships. |
+| `Unreleased (non-blocking): Go go-holidays main@<sha> = Ruby holidays main@<sha>, definitions <v>` | tip of go-holidays `main` and the gem's `main` | No. Never make it required. A red run is an early warning that unreleased work would break parity before it ever ships. |
 
 Each job name lists the exact versions it tested (worked out first by
 `scripts/resolve-versions.sh`), and `=` means every call gave identical output.
@@ -68,7 +68,7 @@ that go-holidays version pins, via `scripts/use-latest-release.sh` and
 ```
 make parity          # the pinned versions (the blocking check)
 make parity-latest   # latest published release of each (non-blocking)
-make parity-main     # go-holidays main + gem master (non-blocking)
+make parity-main     # go-holidays main + gem main (non-blocking)
 ```
 
 `make parity-latest` and `make parity-main` both work in a temporary copy of

@@ -6,4 +6,4 @@
 # uses ruby/Gemfile.
 source "https://rubygems.org"
 
-gem "holidays", git: "https://github.com/holidays/holidays.git", branch: "master"
+gem "holidays", git: "https://github.com/holidays/holidays.git", branch: "main"
