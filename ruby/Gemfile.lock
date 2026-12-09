@@ -1,17 +1,17 @@
 GEM
   remote: https://rubygems.org/
   specs:
-    holidays (11.8.0)
+    holidays (11.9.1)
 
 PLATFORMS
   ruby
   x86_64-linux
 
 DEPENDENCIES
-  holidays (= 11.8.0)
+  holidays (= 11.9.1)
 
 CHECKSUMS
-  holidays (11.8.0) sha256=024fcf6f4fd2b33778e7e2512cb43d1286bf435232a5ea56b0e655cb9d1b311a
+  holidays (11.9.1) sha256=334a2908412d87880bb4425bacc3c331d0590c650d75dfbb9817f2290406ce9d
 
 BUNDLED WITH
   4.0.10
