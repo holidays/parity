@@ -41,7 +41,7 @@ jobs:
         run: scripts/resolve-versions.sh pinned
 
   pinned:
-    name: "Pinned (blocking): Go go-holidays ${{ needs.versions.outputs.go }} = Ruby holidays ${{ needs.versions.outputs.ruby }} = Python holidays-py ${{ needs.versions.outputs.py }}, definitions ${{ needs.versions.outputs.defs }}"
+    name: "Pinned (blocking): Go, Ruby and Python must agree"
     needs: versions
     runs-on: ubuntu-latest
     steps:
@@ -69,5 +69,14 @@ jobs:
       # ruby/Gemfile.lock and the holidays-py release pinned by
       # python/requirements.txt. The -timeout=20m (in the Makefile) covers shared
       # runners being slower than a local box.
-      - name: Compare Go with Ruby and Python output (curated cases plus 1970-2050 sweep of every region)
+      # Ruby and Python are separate steps, so the job shows each comparison's
+      # own result. The Python step runs even when the Ruby one fails.
+      - name: "Go go-holidays ${{ needs.versions.outputs.go }} vs Ruby holidays ${{ needs.versions.outputs.ruby }}, definitions ${{ needs.versions.outputs.defs }} (curated cases plus 1970-2050 sweep of every region)"
         run: make parity
+        env:
+          PARITY_ORACLES: ruby
+      - name: "Go go-holidays ${{ needs.versions.outputs.go }} vs Python holidays-py ${{ needs.versions.outputs.py }}, definitions ${{ needs.versions.outputs.defs }} (curated cases plus 1970-2050 sweep of every region)"
+        if: ${{ !cancelled() }}
+        run: make parity
+        env:
+          PARITY_ORACLES: python

@@ -17,6 +17,9 @@ PYTHON_HOLIDAYS_SRC ?=
 # -count=1 is required: go test caches a passing result keyed only on Go inputs,
 # but this suite's outcome also depends on the gem, its pin, and definitions/,
 # which the cache cannot see, so a cached run can report a stale green.
+# PARITY_ORACLES picks which oracles Go is compared against: ruby, python, or
+# a comma-separated list. Unset compares against all of them. CI runs Ruby and
+# Python as separate steps so each shows its own result.
 # See README.md for prerequisites.
 parity:
 	@ls definitions/*.yaml >/dev/null 2>&1 || { \
@@ -24,11 +27,13 @@ parity:
 		echo "Run: git submodule update --init definitions" >&2; \
 		exit 1; \
 	}
-	@"$${PARITY_PYTHON:-python/.venv/bin/python}" -c "import holidays_py" 2>/dev/null || { \
-		echo "error: the Python oracle's environment cannot import holidays_py, so the Python oracle cannot start." >&2; \
-		echo "Run: make python-env" >&2; \
-		exit 1; \
-	}
+	@case ",$$(echo "$${PARITY_ORACLES:-python}" | tr 'A-Z' 'a-z' | tr -d ' ')," in *,python,*) \
+		"$${PARITY_PYTHON:-python/.venv/bin/python}" -c "import holidays_py" 2>/dev/null || { \
+			echo "error: the Python oracle's environment cannot import holidays_py, so the Python oracle cannot start." >&2; \
+			echo "Run: make python-env" >&2; \
+			exit 1; \
+		};; \
+	esac
 	cd go && $(GO) test -count=1 -v -timeout=20m ./...
 
 # python-env builds python/.venv, the environment python/oracle.py runs under,
