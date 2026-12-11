@@ -5,6 +5,11 @@
 #   resolve-versions.sh pinned   the pins in this repo
 #   resolve-versions.sh latest   the newest published release of each
 #   resolve-versions.sh main     the tip of each default branch
+#   resolve-versions.sh pr <go|ruby|python> <owner/repo> <sha>
+#                                one library's pull request (its head commit,
+#                                possibly in a fork) with the other two at the
+#                                tip of their default branches, and the
+#                                definitions that pull request pins
 #
 # Prints key=value lines (and appends them to $GITHUB_OUTPUT when set):
 #
@@ -16,6 +21,10 @@
 #   py_ref     what pip should install     (0.1.0, or a full sha)
 #   defs       definitions, for display    (v9.2.0, or a short sha if untagged)
 #   defs_sha   the definitions commit to check out
+#   go_repo, ruby_repo, py_repo
+#              the GitHub repository each library is installed from (the
+#              holidays org's repository, except for the library under test in
+#              the pr tier, whose pull request may come from a fork)
 #
 # latest and main need an authenticated gh (in Actions, set GH_TOKEN); pinned
 # only reads files in this repo plus public git refs.
@@ -31,6 +40,7 @@ PY_REPO=holidays/python-holidays
 DEFS_REPO=holidays/definitions
 
 tier="${1:-}"
+go_repo="$GO_REPO" ruby_repo="$GEM_REPO" py_repo="$PY_REPO"
 
 # defs_label names a definitions commit by its release tag, falling back to the
 # short sha when the commit is not a tagged release.
@@ -42,8 +52,10 @@ defs_label() {
 }
 
 # defs_pinned_by returns the definitions commit a go-holidays ref pins.
+# defs_pinned_by returns the definitions commit a go-holidays ref pins, or,
+# given a repository as well, the commit that repository pins at that ref.
 defs_pinned_by() {
-	gh api "repos/$GO_REPO/contents/definitions?ref=$1" --jq .sha
+	gh api "repos/${2:-$GO_REPO}/contents/definitions?ref=$1" --jq .sha
 }
 
 # branch_sha returns the commit at the tip of a branch.
@@ -84,8 +96,35 @@ main)
 	py="main@${py_ref:0:7}"
 	defs_sha="$(defs_pinned_by "$go_ref")"
 	;;
+pr)
+	lib="${2:-}" repo="${3:-}" sha="${4:-}"
+	if [ -z "$repo" ] || ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+		echo "usage: $0 pr go|ruby|python <owner/repo> <full commit sha>" >&2
+		exit 2
+	fi
+	go_ref="$(branch_sha "$GO_REPO" main)"
+	go="main@${go_ref:0:7}"
+	ruby_ref="$(branch_sha "$GEM_REPO" main)"
+	ruby="main@${ruby_ref:0:7}"
+	py_ref="$(branch_sha "$PY_REPO" main)"
+	py="main@${py_ref:0:7}"
+	label="pr:$repo@${sha:0:7}"
+	case "$lib" in
+	go) go_repo="$repo" go_ref="$sha" go="$label" ;;
+	ruby) ruby_repo="$repo" ruby_ref="$sha" ruby="$label" ;;
+	python) py_repo="$repo" py_ref="$sha" py="$label" ;;
+	*)
+		echo "resolve-versions: unknown library $lib (want go, ruby or python)" >&2
+		exit 2
+		;;
+	esac
+	# The definitions the pull request pins. Go and Python compile theirs in,
+	# so a pull request that bumps definitions disagrees with the other
+	# libraries' main until they are bumped too, which this check should show.
+	defs_sha="$(defs_pinned_by "$sha" "$repo")"
+	;;
 *)
-	echo "usage: $0 pinned|latest|main" >&2
+	echo "usage: $0 pinned|latest|main|pr" >&2
 	exit 2
 	;;
 esac
@@ -105,7 +144,10 @@ ruby_ref=$ruby_ref
 py=$py
 py_ref=$py_ref
 defs=$defs
-defs_sha=$defs_sha"
+defs_sha=$defs_sha
+go_repo=$go_repo
+ruby_repo=$ruby_repo
+py_repo=$py_repo"
 echo "$out"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
 	echo "$out" >> "$GITHUB_OUTPUT"

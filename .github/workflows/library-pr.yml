@@ -1,0 +1,97 @@
+name: "Parity: library pull request"
+
+# Called from a pull request in go-holidays, the holidays gem or
+# python-holidays, so a change to any one library cannot merge while it breaks
+# parity. It tests the pull request's head commit (possibly in a fork) against
+# the other two libraries' default branches, with the definitions the pull
+# request pins, comparing Go with Ruby and Go with Python in separate steps.
+#
+# A library repository calls it with a workflow like:
+#
+#   on: pull_request
+#   permissions:
+#     contents: read
+#   jobs:
+#     parity:
+#       uses: holidays/parity/.github/workflows/library-pr.yml@main
+#       with:
+#         library: go            # or ruby, or python
+#         repository: ${{ github.event.pull_request.head.repo.full_name }}
+#         sha: ${{ github.event.pull_request.head.sha }}
+#
+# and makes "parity / Parity (blocking): Go, Ruby and Python must agree" a
+# required status check. A pull request that bumps the definitions disagrees
+# with the libraries that are not bumped yet, so bumps land in order (see
+# README.md).
+on:
+  workflow_call:
+    inputs:
+      library:
+        description: "The library under test: go, ruby or python."
+        required: true
+        type: string
+      repository:
+        description: "The owner/repo the pull request's head commit lives in."
+        required: true
+        type: string
+      sha:
+        description: "The pull request's head commit, a full sha."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    name: "Parity (blocking): Go, Ruby and Python must agree"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: holidays/parity
+          ref: main
+          submodules: true
+      - name: "Resolve versions: ${{ inputs.library }} from ${{ inputs.repository }}@${{ inputs.sha }}, the others from main"
+        id: versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/resolve-versions.sh pr "${{ inputs.library }}" "${{ inputs.repository }}" "${{ inputs.sha }}"
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      # The working tree is a throwaway CI checkout, so the install script
+      # rewrites it in place.
+      - name: "Install go-holidays ${{ steps.versions.outputs.go }}, holidays ${{ steps.versions.outputs.ruby }} and holidays-py ${{ steps.versions.outputs.py }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARITY_GO: ${{ steps.versions.outputs.go }}
+          PARITY_GO_REF: ${{ steps.versions.outputs.go_ref }}
+          PARITY_GO_REPO: ${{ steps.versions.outputs.go_repo }}
+          PARITY_RUBY: ${{ steps.versions.outputs.ruby }}
+          PARITY_RUBY_REF: ${{ steps.versions.outputs.ruby_ref }}
+          PARITY_RUBY_REPO: ${{ steps.versions.outputs.ruby_repo }}
+          PARITY_PY: ${{ steps.versions.outputs.py }}
+          PARITY_PY_REF: ${{ steps.versions.outputs.py_ref }}
+          PARITY_PY_REPO: ${{ steps.versions.outputs.py_repo }}
+          PARITY_DEFS: ${{ steps.versions.outputs.defs }}
+          PARITY_DEFS_SHA: ${{ steps.versions.outputs.defs_sha }}
+        run: scripts/use-main.sh
+      # Ruby and Python are separate steps, so the job shows each comparison's
+      # own result. The Python step runs even when the Ruby one fails.
+      - name: "Go go-holidays ${{ steps.versions.outputs.go }} vs Ruby holidays ${{ steps.versions.outputs.ruby }}, definitions ${{ steps.versions.outputs.defs }} (curated cases plus 1970-2050 sweep of every region)"
+        run: BUNDLE_GEMFILE="$PWD/ruby/Gemfile.main" make parity
+        env:
+          PARITY_ORACLES: ruby
+      - name: "Go go-holidays ${{ steps.versions.outputs.go }} vs Python holidays-py ${{ steps.versions.outputs.py }}, definitions ${{ steps.versions.outputs.defs }} (curated cases plus 1970-2050 sweep of every region)"
+        if: ${{ !cancelled() }}
+        run: make parity
+        env:
+          PARITY_ORACLES: python

@@ -13,3 +13,4 @@ ruby/Gemfile.latest.lock
 # The Python oracle environment, built by `make python-env`
 python/.venv/
 __pycache__/
+.pr/
