@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -78,10 +80,16 @@ func opts(regions []string, f flagCombo) holidays.Options {
 // runner cannot exceed).
 const sweepPoolSize = 4
 
-// implementations are the oracles Go is compared against. Every curated spec
-// and both sweeps compare Go with each of them in turn, so Go = Ruby and
-// Go = Python together prove all three agree.
-var implementations = []impl{rubyImpl, pythonImpl}
+// allImplementations are the oracles Go can be compared against. Every curated
+// spec and both sweeps compare Go with each selected one in turn, so Go = Ruby
+// and Go = Python together prove all three agree.
+var allImplementations = []impl{rubyImpl, pythonImpl}
+
+// implementations are the oracles this run compares Go against: those named in
+// $PARITY_ORACLES (a comma-separated list such as "ruby" or "ruby,python",
+// case ignored), or all of them when it is unset. CI runs each one in its own
+// step so a check shows Go vs Ruby and Go vs Python as separate results.
+var implementations []impl
 
 // oracles holds one shared oracle per implementation, in implementations
 // order, for the whole package run; started once in TestMain. The
@@ -89,7 +97,8 @@ var implementations = []impl{rubyImpl, pythonImpl}
 var oracles []*oracle
 
 // rubyOracle is the Ruby member of oracles, for the one spec that guards gem
-// behavior specifically (registerVendoredIsolationSpec).
+// behavior specifically (registerVendoredIsolationSpec). It is nil when Ruby
+// is not selected, and that spec is then skipped.
 var rubyOracle *oracle
 
 // sweepPools holds, per implementation (same order as oracles), the
@@ -99,6 +108,11 @@ var rubyOracle *oracle
 var sweepPools [][]*oracle
 
 func TestMain(m *testing.M) {
+	var err error
+	implementations, err = selectImplementations(os.Getenv("PARITY_ORACLES"))
+	if err != nil {
+		panicf("%v", err)
+	}
 	for _, im := range implementations {
 		pool, err := startOraclePool(im, sweepPoolSize)
 		if err != nil {
@@ -106,8 +120,15 @@ func TestMain(m *testing.M) {
 		}
 		oracles = append(oracles, pool[0])
 		sweepPools = append(sweepPools, pool)
+		if im.name == rubyImpl.name {
+			rubyOracle = pool[0]
+		}
 	}
-	rubyOracle = oracles[0]
+	names := make([]string, len(implementations))
+	for i, im := range implementations {
+		names[i] = im.name
+	}
+	fmt.Fprintf(os.Stdout, "[parity] comparing Go against: %s\n", strings.Join(names, ", "))
 
 	code := m.Run()
 	for _, pool := range sweepPools {
@@ -116,6 +137,40 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(code)
+}
+
+// selectImplementations returns the implementations named in list, a
+// comma-separated, case-insensitive list of implementation names, in
+// allImplementations order. An empty list selects all of them; an unknown or
+// missing name is an error, so a typo cannot silently skip an oracle.
+func selectImplementations(list string) ([]impl, error) {
+	if strings.TrimSpace(list) == "" {
+		return allImplementations, nil
+	}
+	want := map[string]bool{}
+	for _, name := range strings.Split(list, ",") {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name == "" {
+			return nil, fmt.Errorf("PARITY_ORACLES=%q has an empty name", list)
+		}
+		want[name] = true
+	}
+	var out []impl
+	for _, im := range allImplementations {
+		if want[strings.ToLower(im.name)] {
+			out = append(out, im)
+			delete(want, strings.ToLower(im.name))
+		}
+	}
+	if len(want) > 0 {
+		var unknown []string
+		for name := range want {
+			unknown = append(unknown, name)
+		}
+		sort.Strings(unknown)
+		return nil, fmt.Errorf("PARITY_ORACLES=%q names unknown oracles %v (known: ruby, python)", list, unknown)
+	}
+	return out, nil
 }
 
 func panicf(format string, args ...any) {
@@ -580,6 +635,9 @@ func registerLoadCustomSpec() {
 func registerVendoredIsolationSpec() {
 	Context("VendoredDefinitionIsolation", func() {
 		It("does not let an unrelated region query alter gb", func() {
+			if rubyOracle == nil {
+				Skip("the Ruby oracle is not selected by PARITY_ORACLES")
+			}
 			gbReq := request{
 				Func: "year_holidays", From: "1977-01-01",
 				Regions: []string{"gb"}, Observed: true,
