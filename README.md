@@ -50,6 +50,24 @@ versions it tested (worked out first by `scripts/resolve-versions.sh`). The job
 names carry no versions, so the required check keeps the same name when a pin
 changes.
 
+## Library pull requests
+
+Each library's pull requests run parity too, so a change to go-holidays, the
+holidays gem or python-holidays cannot merge while it breaks parity. Their
+`parity.yml` calls this repository's reusable
+[`library-pr.yml`](.github/workflows/library-pr.yml), which tests the pull
+request's head commit (forks included) against the other two libraries' `main`
+branches, with the definitions that pull request pins. Its check,
+`parity / Parity (blocking): Go, Ruby and Python must agree`, is required in
+each library's repository.
+
+Go and Python compile the definitions in, so a pull request that bumps the
+definitions disagrees with the libraries that are not bumped yet. Bump them in
+order: merge the first library's bump with an admin bypass while its parity
+check is red, then the next library's bump is checked against it, and the last
+one goes green. The holidays gem loads the definitions at runtime and follows
+whichever version the check uses.
+
 ## Running
 
 ```
