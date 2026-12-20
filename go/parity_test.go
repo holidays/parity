@@ -93,7 +93,7 @@ var implementations []impl
 
 // oracles holds one shared oracle per implementation, in implementations
 // order, for the whole package run; started once in TestMain. The
-// curated-corpus specs and the sweep's region-support probe use these.
+// curated-corpus specs use these.
 var oracles []*oracle
 
 // rubyOracle is the Ruby member of oracles, for the one spec that guards gem
@@ -256,10 +256,6 @@ func registerOnSpec() {
 							Func: "on", Date: c.date, Regions: []string{c.region},
 							Informal: f.informal, Observed: f.observed,
 						})
-						if isOracleUnsupported(err) {
-							t.Logf("SKIP on(%s, %s, %s): %s oracle cannot serve this region: %v", c.date, c.region, f.name, ora.name, err)
-							continue
-						}
 						if err != nil {
 							t.Errorf("On(%s, %s, %s) oracle error: %v", c.date, c.region, f.name, err)
 							continue
@@ -318,10 +314,6 @@ func runBetween(t GinkgoTInterface, ora *oracle, regions []string, f flagCombo, 
 		Func: "between", Start: s, End: e, Regions: regions,
 		Informal: f.informal, Observed: f.observed,
 	})
-	if isOracleUnsupported(err) {
-		t.Logf("SKIP between(%s..%s, %v, %s): %s oracle cannot serve this region: %v", s, e, regions, f.name, ora.name, err)
-		return
-	}
 	if err != nil {
 		t.Errorf("Between(%s..%s, %v, %s) oracle error: %v", s, e, regions, f.name, err)
 		return
@@ -364,10 +356,6 @@ func registerNextHolidaysSpec() {
 							Func: "next_holidays", Count: c.count, From: c.from,
 							Regions: []string{c.region}, Informal: f.informal, Observed: f.observed,
 						})
-						if isOracleUnsupported(err) {
-							t.Logf("SKIP next_holidays(%s, %d, %s, %s): %s oracle cannot serve this region: %v", c.from, c.count, c.region, f.name, ora.name, err)
-							continue
-						}
 						if err != nil {
 							t.Errorf("NextHolidays(%s, %d, %s, %s) oracle error: %v", c.from, c.count, c.region, f.name, err)
 							continue
@@ -411,10 +399,6 @@ func registerYearHolidaysSpec() {
 							Func: "year_holidays", From: c.from, Regions: []string{c.region},
 							Informal: f.informal, Observed: f.observed,
 						})
-						if isOracleUnsupported(err) {
-							t.Logf("SKIP year_holidays(%s, %s, %s): %s oracle cannot serve this region: %v", c.from, c.region, f.name, ora.name, err)
-							continue
-						}
 						if err != nil {
 							t.Errorf("YearHolidaysFrom(%s, %s, %s) oracle error: %v", c.from, c.region, f.name, err)
 							continue
@@ -460,10 +444,6 @@ func registerAnyHolidaysDuringWorkWeekSpec() {
 							Func: "any_holidays_during_work_week?", Date: c.date,
 							Regions: []string{c.region}, Informal: f.informal, Observed: f.observed,
 						})
-						if isOracleUnsupported(err) {
-							t.Logf("SKIP any_holidays_during_work_week?(%s, %s, %s): %s oracle cannot serve this region: %v", c.date, c.region, f.name, ora.name, err)
-							continue
-						}
 						if err != nil {
 							t.Errorf("AnyHolidaysDuringWorkWeek(%s, %s, %s) oracle error: %v", c.date, c.region, f.name, err)
 							continue
