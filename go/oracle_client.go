@@ -77,15 +77,21 @@ type impl struct {
 	// command returns the interpreter and arguments that start the oracle,
 	// relative to the repo root.
 	command func(root string) []string
+	// env holds extra environment variables, as KEY=value, added to the
+	// oracle's inherited environment.
+	env []string
 }
 
 // rubyImpl runs ruby/oracle.rb with whatever ruby is on PATH; the oracle
 // activates ruby/Gemfile (or $BUNDLE_GEMFILE) itself via bundler/setup.
+// RUBY_YJIT_ENABLE turns on Ruby's JIT, which speeds up the gem's holiday
+// search; a ruby built without YJIT ignores it.
 var rubyImpl = impl{
 	name: "Ruby",
 	command: func(string) []string {
 		return []string{"ruby", filepath.Join("ruby", "oracle.rb")}
 	},
+	env: []string{"RUBY_YJIT_ENABLE=1"},
 }
 
 // pythonImpl runs python/oracle.py under $PARITY_PYTHON, or by default under
@@ -151,6 +157,7 @@ func startOracle(im impl) (*oracle, error) {
 	argv := im.command(root)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = root
+	cmd.Env = append(os.Environ(), im.env...)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -176,13 +183,13 @@ func startOracle(im impl) (*oracle, error) {
 }
 
 // startOraclePool launches n independent oracle subprocesses for im, for the
-// exhaustive sweep's region shards to run against concurrently. Each
+// exhaustive sweep's jobs to run against concurrently. Each
 // pool member is a freshly spawned process, NOT forked/cloned from an already
 // warmed oracle: measurement during the go-holidays-2vu investigation showed
 // forking a warmed oracle is slower than spawning fresh (COW + GC storms), so
 // this always starts n new subprocesses. Per-process gem state (Factory,
 // ProcResultCache, the JP shim, the aggregate-vendored-load guard) is already
-// isolated per oracle.rb instance, so sharding regions across independent
+// isolated per oracle.rb instance, so spreading regions across independent
 // processes is safe. On partial failure, already-started members are closed
 // before returning the error.
 func startOraclePool(im impl, n int) ([]*oracle, error) {

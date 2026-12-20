@@ -73,7 +73,7 @@ func opts(regions []string, f flagCombo) holidays.Options {
 }
 
 // sweepPoolSize is the number of independent subprocesses per oracle that the
-// exhaustive sweep shards regions across. Fixed at 4 rather than derived from
+// exhaustive sweep spreads its jobs across. Fixed at 4 rather than derived from
 // runtime.NumCPU(): CI's public ubuntu-latest runner has 4 vCPUs, so going
 // higher would oversubscribe there without buying anything (go-holidays-2vu
 // investigation measured K=1..4 and found near-linear scaling that a real
@@ -102,8 +102,8 @@ var oracles []*oracle
 var rubyOracle *oracle
 
 // sweepPools holds, per implementation (same order as oracles), the
-// sweepPoolSize independent oracles the exhaustive sweep shards regions
-// across (see registerSweepSpecs / sweepRegionsConcurrently). oracles[i] is
+// sweepPoolSize independent oracles the exhaustive sweep spreads jobs
+// across (see registerSweepSpecs / runSweepJobs). oracles[i] is
 // always sweepPools[i][0], so it is started once and not double-closed.
 var sweepPools [][]*oracle
 
