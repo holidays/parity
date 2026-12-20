@@ -87,7 +87,7 @@ func registerSweepSpecs() {
 }
 
 // sweepOracle runs the exhaustive year sweep of every region in regions that
-// ora can serve, sharded across pool (ora's sweep pool).
+// ora can serve, spread across pool (ora's sweep pool).
 func sweepOracle(t GinkgoTInterface, ora *oracle, pool []*oracle, regions []string) {
 	t.Helper()
 	fmt.Fprintf(os.Stdout, "[parity sweep] %s: probing %d regions for oracle support\n", ora.name, len(regions))
@@ -107,18 +107,19 @@ func sweepOracle(t GinkgoTInterface, ora *oracle, pool []*oracle, regions []stri
 
 	years := sweepYearEnd - sweepYearStart + 1
 	var c sweepCounters
-	// Shard serviceable regions across pool (sweepPoolSize independent
-	// subprocesses of this oracle; ora is pool[0]) and sweep each shard
-	// concurrently. For the Ruby oracle, older gems (9.1.0) accumulated cross-region global-state
+	// Spread the serviceable regions' jobs across pool (sweepPoolSize
+	// independent subprocesses of this oracle; ora is pool[0]). For the Ruby
+	// oracle, older gems (9.1.0) accumulated cross-region global-state
 	// pollution across many load_custom queries, which once forced a fresh
 	// per-region oracle (spawn ruby + reload all 80 YAML, ~287x) and made
 	// this sweep take minutes. Gem 9.1.2 (#344, region load-order) and
 	// 10.0.0 (#352, function_modifier merge) fixed that, so each pool member
-	// is warmed once and reused for its whole shard. sweepCounters.mu makes
+	// is warmed once and reused for every job it takes. sweepCounters.mu makes
 	// the shared tally safe for the concurrent writers below.
+	jobs := sweepJobs(serviceable)
 	var swept int64
-	stopSweep := startSweepHeartbeat(ora.name+" regions", &swept, len(serviceable))
-	sweepRegionsConcurrently(t, pool, serviceable, &c, &swept)
+	stopSweep := startSweepHeartbeat(ora.name+" region x flag jobs", &swept, len(jobs))
+	runSweepJobs(t, pool, jobs, &c, &swept)
 	stopSweep()
 
 	fmt.Fprintf(os.Stdout, "[parity sweep] %s done: %d comparisons, %d mismatches, %d mutual lunar-boundary confirmations\n",
@@ -171,9 +172,10 @@ func registerWildcardSweepSpec() {
 			years := sweepYearEnd - sweepYearStart + 1
 			for i, ora := range oracles {
 				var c sweepCounters
+				jobs := sweepJobs(sweepWildcardRegions)
 				var swept int64
-				stopSweep := startSweepHeartbeat(ora.name+" wildcard regions", &swept, len(sweepWildcardRegions))
-				sweepRegionsConcurrently(t, sweepPools[i], sweepWildcardRegions, &c, &swept)
+				stopSweep := startSweepHeartbeat(ora.name+" wildcard region x flag jobs", &swept, len(jobs))
+				runSweepJobs(t, sweepPools[i], jobs, &c, &swept)
 				stopSweep()
 
 				fmt.Fprintf(os.Stdout, "[parity sweep] %s wildcard done: %d comparisons, %d mismatches, %d mutual lunar-boundary confirmations\n",
@@ -192,10 +194,9 @@ func registerWildcardSweepSpec() {
 	})
 }
 
-// sweepCounters accumulates the sweep tally across all regions. Once
-// sweepRegionsConcurrently runs region shards on separate goroutines (one per
-// pool oracle), every field here is written from multiple goroutines, so mu
-// guards every mutation (see recordFailure and the increments in
+// sweepCounters accumulates the sweep tally across all regions. runSweepJobs
+// runs jobs on separate goroutines (one per pool oracle), so every field here
+// is written from multiple goroutines and mu guards every mutation (see recordFailure and the increments in
 // compareYear).
 type sweepCounters struct {
 	mu                                     sync.Mutex
@@ -239,56 +240,91 @@ func (c *sweepCounters) addLunarBoundary() {
 	c.mu.Unlock()
 }
 
-// sweepRegionsConcurrently shards regions across pool (round-robin so each
-// pool member gets a contiguous, roughly equal-sized run of regions) and
-// sweeps each shard on its own goroutine against its own oracle. swept is
-// bumped atomically for the heartbeat; c is safe for concurrent use.
-func sweepRegionsConcurrently(t GinkgoTInterface, pool []*oracle, regions []string, c *sweepCounters, swept *int64) {
-	t.Helper()
-	shards := make([][]string, len(pool))
-	for i, region := range regions {
-		shard := i % len(pool)
-		shards[shard] = append(shards[shard], region)
-	}
+// sweepJob is one unit of sweep work: a region under one flag combo, across
+// the full year span, answered by a single oracle round-trip.
+type sweepJob struct {
+	region string
+	flags  flagCombo
+}
 
-	var wg sync.WaitGroup
-	for i, shard := range shards {
-		if len(shard) == 0 {
-			continue
+// sweepJobs expands regions into one job per (region, flag combo), heaviest
+// regions first (see regionWeight). Splitting each region by flag combo and
+// starting with the slowest lets runSweepJobs keep every pool member busy to
+// the end, instead of three idling while one finishes a slow wildcard region.
+func sweepJobs(regions []string) []sweepJob {
+	ordered := append([]string(nil), regions...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return regionWeight(ordered[i]) > regionWeight(ordered[j])
+	})
+	jobs := make([]sweepJob, 0, len(ordered)*len(corpusFlags))
+	for _, region := range ordered {
+		for _, f := range corpusFlags {
+			jobs = append(jobs, sweepJob{region: region, flags: f})
 		}
+	}
+	return jobs
+}
+
+// regionWeight estimates how much oracle work a region costs, for ordering
+// sweep jobs. A wildcard region (e.g. "us_ak_") expands to every subregion of
+// its country, and the gem's time grows with that count (us_ak_ is ~35x us),
+// so it weighs the number of regions under the country. Any other region
+// weighs 1.
+func regionWeight(region string) int {
+	if !strings.HasSuffix(region, "_") {
+		return 1
+	}
+	country, _, _ := strings.Cut(region, "_")
+	n := 0
+	for _, r := range holidays.AvailableRegions() {
+		if r == country || strings.HasPrefix(r, country+"_") {
+			n++
+		}
+	}
+	return n
+}
+
+// runSweepJobs feeds jobs, in order, to one goroutine per pool oracle; each
+// takes the next job as soon as it finishes its last. swept is bumped
+// atomically per finished job for the heartbeat; c is safe for concurrent use.
+func runSweepJobs(t GinkgoTInterface, pool []*oracle, jobs []sweepJob, c *sweepCounters, swept *int64) {
+	t.Helper()
+	queue := make(chan sweepJob)
+	var wg sync.WaitGroup
+	for _, ro := range pool {
 		wg.Add(1)
-		go func(ro *oracle, regions []string) {
+		go func(ro *oracle) {
 			defer wg.Done()
-			for _, region := range regions {
-				sweepRegion(t, ro, region, c)
+			for job := range queue {
+				sweepRegion(t, ro, job, c)
 				atomic.AddInt64(swept, 1)
 			}
-		}(pool[i], shard)
+		}(ro)
 	}
+	for _, job := range jobs {
+		queue <- job
+	}
+	close(queue)
 	wg.Wait()
 }
 
-// sweepRegion compares Go against the shared oracle for one region across the
-// full year span and all flag combinations.
-func sweepRegion(t GinkgoTInterface, ro *oracle, region string, c *sweepCounters) {
+// sweepRegion compares Go against ro for one job: its region under its flag
+// combo, for every year in the sweep span.
+func sweepRegion(t GinkgoTInterface, ro *oracle, job sweepJob, c *sweepCounters) {
 	t.Helper()
-	// One batched oracle round-trip for the whole region (year x flag combos),
-	// instead of one per (year, flag). Transport-only: compareYear still does the
-	// deduped (date, name) set comparison against these cached results.
-	combos := make([]flagPair, len(corpusFlags))
-	for i, f := range corpusFlags {
-		combos[i] = flagPair{Informal: f.informal, Observed: f.observed}
-	}
-	cache, err := ro.yearHolidaysRange(region, sweepYearStart, sweepYearEnd, combos)
+	// One batched oracle round-trip for the whole year span, instead of one per
+	// year. Transport-only: compareYear still does the deduped (date, name) set
+	// comparison against these cached results.
+	f := job.flags
+	combos := []flagPair{{Informal: f.informal, Observed: f.observed}}
+	cache, err := ro.yearHolidaysRange(job.region, sweepYearStart, sweepYearEnd, combos)
 	if err != nil {
-		c.recordFailure("year_holidays_range(%s) %s oracle error: %v", region, ro.name, err)
+		c.recordFailure("year_holidays_range(%s, %s) %s oracle error: %v", job.region, f.name, ro.name, err)
 		return
 	}
 	for year := sweepYearStart; year <= sweepYearEnd; year++ {
 		from := fmt.Sprintf("%04d-01-01", year)
-		for _, f := range corpusFlags {
-			compareYear(t, ro.name, region, year, from, f, cache, c)
-		}
+		compareYear(t, ro.name, job.region, year, from, f, cache, c)
 	}
 }
 
