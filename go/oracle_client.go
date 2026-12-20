@@ -242,18 +242,6 @@ func (o *oracle) call(req request) (*response, error) {
 	return &resp, nil
 }
 
-// isOracleUnsupported reports whether an oracle error reflects a region the
-// gem cannot serve from our region YAML (rather than a real mismatch). No
-// region hits this today: jp used to, because the gem's ported jp_next_weekday
-// reaches for Holidays::JP.holidays_by_month, a module the gem only defines
-// when it loads its own precompiled jp file, which load_custom never does; a
-// shim in oracle.rb now rebuilds that module from our own loaded rules. The
-// check and the per-case guards stay as a harmless safety net for any future
-// region whose gem method needs a Ruby-coded module.
-func isOracleUnsupported(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "uninitialized constant Holidays::")
-}
-
 // holidayList runs a request whose result is a holiday list and decodes it into
 // a sorted slice of pairs (the oracle already sorts; we sort again defensively).
 func (o *oracle) holidayList(req request) ([]pair, error) {

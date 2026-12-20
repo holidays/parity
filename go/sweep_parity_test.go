@@ -57,18 +57,15 @@ const (
 // bury the summary under tens of thousands of lines.
 const maxReportedMismatches = 50
 
-// registerSweepSpecs is the broad equivalence proof. For every region the
-// oracle can serve (all of them today; a shim in oracle.rb keeps jp serviceable
-// despite the gem's ported jp_next_weekday needing a Ruby-coded module), it
-// compares the full year_holidays list from Go's YearHolidaysFrom against the
-// oracle for every year in [sweepYearStart, sweepYearEnd] under all four flag
-// combinations.
+// registerSweepSpecs is the broad equivalence proof. For every region in
+// AvailableRegions(), it compares the full year_holidays list from Go's
+// YearHolidaysFrom against the oracle for every year in
+// [sweepYearStart, sweepYearEnd] under all four flag combinations.
 //
-// It first enumerates which of AvailableRegions() the oracle can serve and
-// logs an explicit coverage tally, so skipped regions are accounted for rather
-// than silently passing. Unlike the curated corpus, this exercises every region
+// No region is ever skipped: an oracle that cannot serve a region fails the
+// sweep. Unlike the curated corpus, this exercises every region
 // and a wide year span, turning "we checked a few cases" into "every holiday
-// each engine produces, for every serviceable region and year, matches".
+// each engine produces, for every region and year, matches".
 //
 // Called from the single top-level Describe in parity_test.go (see the
 // comment there) so this spec keeps running last, after the shared oracle has
@@ -76,7 +73,7 @@ const maxReportedMismatches = 50
 // go test file order.
 func registerSweepSpecs() {
 	Context("ExhaustiveYearSweep", func() {
-		It("matches every oracle for every serviceable region and year in range", func() {
+		It("matches every oracle for every region and year in range", func() {
 			t := GinkgoT()
 			regions := availableRegionsSorted(t)
 			for i, ora := range oracles {
@@ -86,28 +83,15 @@ func registerSweepSpecs() {
 	})
 }
 
-// sweepOracle runs the exhaustive year sweep of every region in regions that
-// ora can serve, spread across pool (ora's sweep pool).
+// sweepOracle runs the exhaustive year sweep of every region in regions,
+// spread across pool (ora's sweep pool).
 func sweepOracle(t GinkgoTInterface, ora *oracle, pool []*oracle, regions []string) {
 	t.Helper()
-	fmt.Fprintf(os.Stdout, "[parity sweep] %s: probing %d regions for oracle support\n", ora.name, len(regions))
-	var probed int64
-	stopProbe := startSweepHeartbeat(ora.name+" probe", &probed, len(regions))
-	serviceable, unsupported := partitionByOracleSupport(t, ora, regions, &probed)
-	stopProbe()
-	// Echoed to stdout as well as the buffered spec log: it frames the
-	// per-region heartbeats that follow with the count they run against.
-	fmt.Fprintf(os.Stdout, "[parity sweep] %s coverage: %d regions, %d serviceable, %d oracle-unsupported\n",
-		ora.name, len(regions), len(serviceable), len(unsupported))
-	t.Logf("%s coverage: %d regions total, %d serviceable, %d oracle-unsupported",
-		ora.name, len(regions), len(serviceable), len(unsupported))
-	if len(unsupported) > 0 {
-		t.Logf("%s oracle-unsupported regions (skipped, e.g. gem needs a Ruby-coded module): %v", ora.name, unsupported)
-	}
+	fmt.Fprintf(os.Stdout, "[parity sweep] %s: sweeping %d regions\n", ora.name, len(regions))
 
 	years := sweepYearEnd - sweepYearStart + 1
 	var c sweepCounters
-	// Spread the serviceable regions' jobs across pool (sweepPoolSize
+	// Spread the regions' jobs across pool (sweepPoolSize
 	// independent subprocesses of this oracle; ora is pool[0]). For the Ruby
 	// oracle, older gems (9.1.0) accumulated cross-region global-state
 	// pollution across many load_custom queries, which once forced a fresh
@@ -116,7 +100,7 @@ func sweepOracle(t GinkgoTInterface, ora *oracle, pool []*oracle, regions []stri
 	// 10.0.0 (#352, function_modifier merge) fixed that, so each pool member
 	// is warmed once and reused for every job it takes. sweepCounters.mu makes
 	// the shared tally safe for the concurrent writers below.
-	jobs := sweepJobs(serviceable)
+	jobs := sweepJobs(regions)
 	var swept int64
 	stopSweep := startSweepHeartbeat(ora.name+" region x flag jobs", &swept, len(jobs))
 	runSweepJobs(t, pool, jobs, &c, &swept)
@@ -124,8 +108,8 @@ func sweepOracle(t GinkgoTInterface, ora *oracle, pool []*oracle, regions []stri
 
 	fmt.Fprintf(os.Stdout, "[parity sweep] %s done: %d comparisons, %d mismatches, %d mutual lunar-boundary confirmations\n",
 		ora.name, c.comparisons, c.mismatches, c.lunarBoundary)
-	t.Logf("exhaustive year sweep (Go vs %s): %d comparisons across %d serviceable regions x %d years x %d flag combos; %d mismatches, %d mutual lunar-boundary confirmations",
-		ora.name, c.comparisons, len(serviceable), years, len(corpusFlags), c.mismatches, c.lunarBoundary)
+	t.Logf("exhaustive year sweep (Go vs %s): %d comparisons across %d regions x %d years x %d flag combos; %d mismatches, %d mutual lunar-boundary confirmations",
+		ora.name, c.comparisons, len(regions), years, len(corpusFlags), c.mismatches, c.lunarBoundary)
 	for _, msg := range c.failMessages {
 		t.Log(msg)
 	}
@@ -368,8 +352,6 @@ func compareYear(t GinkgoTInterface, oracleName, region string, year int, from s
 	// spurious mismatches. It is unrelated to the (now removed) per-region oracle.
 	got := dedupePairs(normalizeGo(hs))
 	if entry.oracleErr != "" {
-		// A region serviceable at the probe year should stay serviceable; treat any
-		// later oracle error as a real failure to investigate.
 		c.recordFailure("year_holidays(%s, %s, %s) %s oracle error: %v", from, region, f.name, oracleName, entry.oracleErr)
 		return
 	}
@@ -423,25 +405,4 @@ func availableRegionsSorted(t GinkgoTInterface) []string {
 	regions := append([]string(nil), holidays.AvailableRegions()...)
 	sort.Strings(regions)
 	return regions
-}
-
-// partitionByOracleSupport probes each region once (a single year_holidays
-// call) and splits the set into regions the oracle can serve and those it
-// cannot (the gem raising "uninitialized constant Holidays::...").
-func partitionByOracleSupport(t GinkgoTInterface, ora *oracle, regions []string, probed *int64) (serviceable, unsupported []string) {
-	t.Helper()
-	const probeFrom = "2024-01-01"
-	for _, region := range regions {
-		_, err := ora.holidayList(request{Func: "year_holidays", From: probeFrom, Regions: []string{region}})
-		atomic.AddInt64(probed, 1)
-		switch {
-		case isOracleUnsupported(err):
-			unsupported = append(unsupported, region)
-		case err != nil:
-			t.Errorf("probe year_holidays(%s, %s) %s oracle error: %v", probeFrom, region, ora.name, err)
-		default:
-			serviceable = append(serviceable, region)
-		}
-	}
-	return serviceable, unsupported
 }
